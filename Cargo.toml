@@ -1,0 +1,72 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+opencode-util = { path = "crates/util" }
+opencode-protocol = { path = "crates/protocol" }
+opencode-config = { path = "crates/config" }
+opencode-ai = { path = "crates/ai" }
+opencode-core = { path = "crates/core" }
+opencode-plugin-abi = { path = "crates/plugin-abi" }
+opencode-plugin = { path = "crates/plugin" }
+opencode-mcp = { path = "crates/mcp" }
+opencode-acp = { path = "crates/acp" }
+opencode-importer = { path = "crates/importer" }
+opencode-server = { path = "crates/server" }
+opencode-tui = { path = "crates/tui" }
+opencode-ui = { path = "crates/ui" }
+
+async-trait = "0.1"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+portable-pty = "0.8"
+fs2 = "0.4"
+notify = "8"
+keyring = { version = "3", default-features = false }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+glob = "0.3"
+walkdir = "2"
+libloading = "0.8"
+url = "2"
+regex = "1"
+chrono = "0.4"
+rustls = { version = "0.23", features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.6"
+crossterm = "0.28"
+unicode-width = "0.2"
+tree-sitter = "0.24"
+streaming-iterator = "0.1"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-bash = "0.25"
+tree-sitter-python = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-lua = "0.5"
+tree-sitter-ruby = "0.23"
+tree-sitter-php = "0.24"
+tree-sitter-md = "0.5"
+

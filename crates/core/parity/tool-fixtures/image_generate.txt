@@ -1,0 +1,1 @@
+{"kind":"image","prompt":"cat","status":"requested"}

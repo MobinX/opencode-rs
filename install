@@ -1,0 +1,12 @@
+#!/bin/sh
+# Install the Rust opencode binary locally.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+DEST=${OPENCODE_INSTALL_DIR:-$HOME/.local/bin}
+mkdir -p "$DEST"
+if [ ! -x "$ROOT/target/release/opencode" ]; then
+  (cd "$ROOT" && cargo build --release --bin opencode)
+fi
+cp "$ROOT/target/release/opencode" "$DEST/opencode"
+chmod +x "$DEST/opencode"
+echo "installed $DEST/opencode"

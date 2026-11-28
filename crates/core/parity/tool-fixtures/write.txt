@@ -1,0 +1,1 @@
+Wrote 5 bytes to <DIR>/write.txt

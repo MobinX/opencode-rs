@@ -1,0 +1,52 @@
+//! Port of `packages/cli/src/commands/commands.ts` (`Commands`).
+
+use crate::framework::flag::Flag;
+use crate::framework::spec::Spec;
+
+#[allow(non_snake_case)]
+pub fn Commands() -> Spec {
+    let root_flags = vec![
+        Flag::boolean("print-logs", "Print logs to stderr"),
+        Flag::boolean("standalone", "Run with a private server instead of the background service"),
+        Flag::string("server", "Connect to a server URL instead of the background service"),
+        Flag::boolean("auto", "Auto-approve permissions that are not explicitly denied"),
+        Flag::boolean("yolo", ""),
+        Flag::boolean("dangerously-skip-permissions", ""),
+        Flag::boolean("continue", "Continue the last session").with_alias("c"),
+        Flag::string("session", "Session ID to continue, or to create if it does not exist").with_alias("s"),
+        Flag::string("prompt", "Prompt to use"),
+        Flag::boolean("mock", "Use the offline mock provider (Rust port)"),
+        Flag::string("model", "Model to use (provider/model)"),
+        Flag::string("port", "Port for the Rust HTTP server"),
+        Flag::boolean("no-plugins", "Do not load any plugins"),
+    ];
+
+    Spec::make("opencode")
+        .describe("OpenCode command line interface")
+        .flags(root_flags)
+        .commands(vec![
+            Spec::make("upgrade")
+                .describe("Upgrade OpenCode to the latest or a specific version")
+                .alias("update"),
+            Spec::make("uninstall").describe("Uninstall OpenCode, keeping session data, configuration, and state"),
+            Spec::make("acp").describe("Start an Agent Client Protocol server"),
+            Spec::make("api").describe("Make a request to the running server"),
+            Spec::make("auth").describe("Manage authentication"),
+            Spec::make("models").describe("List available models"),
+            Spec::make("stats").describe("Show session statistics"),
+            Spec::make("mini").describe("Start mini, the interface in the terminal's scrollback"),
+            Spec::make("run").describe("Run a prompt non-interactively"),
+            Spec::make("serve").describe("Start the OpenCode server"),
+            Spec::make("debug").describe("Debug commands"),
+            Spec::make("mcp").describe("Manage MCP servers"),
+            Spec::make("plugin").describe("Manage plugins"),
+            Spec::make("session").describe("Manage sessions"),
+            Spec::make("service").describe("Manage the background service"),
+            Spec::make("agent").describe("Manage agents"),
+            Spec::make("machine").describe("Manage machines"),
+            Spec::make("pair").describe("Pair with a remote server"),
+            Spec::make("reload").describe("Reload configuration"),
+            Spec::make("import-ts-db").describe("Import sessions from a TypeScript opencode database"),
+            Spec::make("help").describe("Show help"),
+        ])
+}

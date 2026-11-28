@@ -1,0 +1,11 @@
+[package]
+name = "opencode-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opencode-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true

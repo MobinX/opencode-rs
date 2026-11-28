@@ -1,0 +1,20 @@
+pkgname=opencode-rust
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Rust port of OpenCode"
+arch=('x86_64' 'aarch64')
+url="https://github.com/anomalyco/opencode"
+license=('MIT')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo build --release --bin opencode
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "target/release/opencode" "$pkgdir/usr/bin/opencode"
+}

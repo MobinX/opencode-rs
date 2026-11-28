@@ -1,0 +1,58 @@
+//! Full SSE event feed test (not just the initial connected frame).
+
+use opencode_config::Config;
+use opencode_core::event::Event;
+use opencode_plugin::load_builtins;
+use opencode_server::Server;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+#[tokio::test]
+async fn sse_stream_forwards_events() {
+    let host = load_builtins();
+    let server = Server::new(Config::default(), host.registry());
+    let store = server.store.clone();
+    let handle = tokio::spawn(async move {
+        let _ = server.listen(4146).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let mut stream = TcpStream::connect("127.0.0.1:4146").await.unwrap();
+    stream
+        .write_all(b"GET /api/event HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 1024];
+    while !String::from_utf8_lossy(&data).contains("server.connected") {
+        let count = stream.read(&mut buffer).await.unwrap();
+        if count == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..count]);
+    }
+    assert!(String::from_utf8_lossy(&data).contains("event: server.connected"));
+
+    store.lock().expect("store lock").bus.publish(Event::SessionUpdated {
+        session_id: "ses-test".to_owned(),
+    });
+
+    data.clear();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), stream.read(&mut buffer)).await {
+            Ok(Ok(0)) | Err(_) => continue,
+            Ok(Ok(count)) => data.extend_from_slice(&buffer[..count]),
+            _ => break,
+        }
+        let text = String::from_utf8_lossy(&data);
+        if text.contains("event: session.updated") {
+            assert!(text.contains("ses-test"));
+            handle.abort();
+            return;
+        }
+    }
+    handle.abort();
+    panic!("SSE feed did not forward session.updated: {}", String::from_utf8_lossy(&data));
+}

@@ -1,0 +1,2 @@
+<DIR>/b.md:1: beta file
+<DIR>/a.txt:2: beta

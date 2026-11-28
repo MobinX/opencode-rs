@@ -1,0 +1,31 @@
+[package]
+name = "opencode-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opencode-util.workspace = true
+opencode-protocol.workspace = true
+opencode-config.workspace = true
+opencode-ai.workspace = true
+opencode-plugin-abi.workspace = true
+rusqlite.workspace = true
+opencode-mcp.workspace = true
+reqwest.workspace = true
+glob.workspace = true
+walkdir.workspace = true
+regex.workspace = true
+keyring.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+opencode-plugin-abi.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
