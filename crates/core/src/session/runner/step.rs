@@ -1,6 +1,6 @@
 //! Port of `packages/core/src/session/runner/step.ts` — parallel tool execution.
 
-use crate::permission::Service as PermissionService;
+use crate::permission::{site, AskInput, Service as PermissionService, Source};
 use crate::session::schema::{Part, StructuredError, ToolContent, ToolState, ToolTime};
 use futures_util::future::join_all;
 use opencode_plugin_abi::Registry;
@@ -53,26 +53,50 @@ pub async fn execute_tools(
     permission: &PermissionService,
     session_id: &str,
 ) -> Vec<ToolOutcome> {
+    // All tool calls in one step belong to the same assistant message, so
+    // they share a source.messageID for TS-style reject batching.
+    let message_id = opencode_util::uid("msg");
     let futures = calls.into_iter().map(|(id, name, arguments)| {
         let registry = registry.clone();
         let permission = permission.clone();
         let session_id = session_id.to_owned();
+        let message_id = message_id.clone();
         async move {
             let args: Value = serde_json::from_str(&arguments).unwrap_or(Value::Null);
             let (action, title, pattern) = gate(&name, &args);
             let created = opencode_util::now_ms() as i64;
+            // TS `Permission.invocation(context)` supplies the tool call as
+            // the request source. Calls in this step share one message id so
+            // rejects batch together.
+            let save = if action == "webfetch" {
+                site(&pattern)
+            } else {
+                Vec::new()
+            };
             let approval = permission
-                .ask(
-                    &session_id,
-                    &action,
-                    &title,
-                    if pattern.is_empty() { None } else { Some(pattern) },
-                    serde_json::json!({ "tool": name, "state": { "input": args } }),
-                )
+                .assert_request(AskInput {
+                    session_id: session_id.clone(),
+                    action: action.clone(),
+                    resources: vec![if pattern.is_empty() { "*".to_owned() } else { pattern }],
+                    save,
+                    metadata: serde_json::json!({ "tool": name, "state": { "input": args } }),
+                    source: Some(Source::tool(message_id.clone(), id.clone())),
+                    message: Some(title),
+                    ..Default::default()
+                })
                 .await;
             if let Err(error) = &approval {
+                // TS tunnels a plain decline out of the step instead of
+                // inventing a tool result for the model. Keep the model-facing
+                // output empty and mark the part as a permission decline.
+                if let Some(bus) = &permission.bus {
+                    bus.publish(crate::event::execution_failed(&session_id, serde_json::json!({
+                        "name": "Permission.DeclinedError",
+                        "data": { "message": error.to_string() },
+                    })));
+                }
                 return ToolOutcome {
-                    output: format!("Error: {error}"),
+                    output: String::new(),
                     part: Part::Tool {
                         id: opencode_util::uid("prt"),
                         call_id: id,
@@ -81,7 +105,7 @@ pub async fn execute_tools(
                         state: ToolState::Error {
                             input: args,
                             error: StructuredError {
-                                kind: "tool.execution".to_owned(),
+                                kind: "permission.declined".to_owned(),
                                 message: error.to_string(),
                             },
                             content: None,

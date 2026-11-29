@@ -10,6 +10,11 @@ use serde_json::{json, Value};
 pub enum Event {
     #[serde(rename = "session.permissions")]
     SessionPermissions,
+    /// Current TS permission event vocabulary (`packages/schema/src/permission.ts`).
+    #[serde(rename = "permission.asked")]
+    PermissionAsked,
+    #[serde(rename = "permission.replied")]
+    PermissionReplied,
     #[serde(rename = "session.created")]
     SessionCreated,
     #[serde(rename = "session.deleted")]
@@ -69,6 +74,8 @@ impl Event {
     pub fn name(&self) -> &'static str {
         match self {
             Self::SessionPermissions => "session.permissions",
+            Self::PermissionAsked => "permission.asked",
+            Self::PermissionReplied => "permission.replied",
             Self::SessionCreated => "session.created",
             Self::SessionDeleted => "session.deleted",
             Self::SessionRenamed => "session.renamed",
@@ -282,12 +289,30 @@ mod shape {
     pub fn session_error_event(sessionID: &str, error: Value) -> Value {
         json!({ "sessionID": sessionID, "error": error })
     }
+
+    /// Real `permission.asked` payload: the `Permission.Request` wire shape.
+    pub fn permission_asked_wire(request: Value) -> Value {
+        request
+    }
+
+    /// Real `permission.replied` payload: `{ sessionID, requestID, reply }`.
+    pub fn permission_replied_wire(sessionID: &str, requestID: &str, reply: &str) -> Value {
+        json!({
+            "sessionID": sessionID,
+            "requestID": requestID,
+            "reply": reply,
+        })
+    }
 }
 
 pub use shape::slug;
 
 pub fn permission_asked(ask: Value) -> Payload { p(Event::SessionPermissions, shape::permission_asked(ask)) }
 pub fn permission_replied(session_id: &str, request_id: &str, response: &str) -> Payload { p(Event::SessionPermissions, shape::permission_replied(session_id, request_id, response)) }
+/// Current TS event: `permission.asked` with a `Permission.Request` payload.
+pub fn permission_asked_event(request: Value) -> Payload { p(Event::PermissionAsked, shape::permission_asked_wire(request)) }
+/// Current TS event: `permission.replied` with `{ sessionID, requestID, reply }`.
+pub fn permission_replied_event(session_id: &str, request_id: &str, reply: &str) -> Payload { p(Event::PermissionReplied, shape::permission_replied_wire(session_id, request_id, reply)) }
 pub fn session_created(id: &str, directory: &str, project_id: &str, title: &str) -> Payload { p(Event::SessionCreated, shape::session_created(id, directory, project_id, title)) }
 pub fn project_updated(project_id: &str, directory: &str) -> Payload { p(Event::ProjectUpdated, shape::project_updated(project_id, directory)) }
 pub fn session_deleted(id: &str) -> Payload { p(Event::SessionDeleted, shape::session_deleted(id)) }
@@ -318,6 +343,25 @@ pub fn pty_stopped(id: &str) -> Payload { p(Event::SessionToolCalled, serde_json
 
 fn p(r#type: Event, data: Value) -> Payload {
     Payload { r#type, data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_events_use_ts_names_and_payloads() {
+        assert_eq!(Event::PermissionAsked.name(), "permission.asked");
+        assert_eq!(Event::PermissionReplied.name(), "permission.replied");
+        assert_eq!(Event::SessionPermissions.name(), "session.permissions");
+        let asked = permission_asked_event(json!({ "id": "per_1", "sessionID": "ses_1" }));
+        assert_eq!(asked.r#type, Event::PermissionAsked);
+        assert_eq!(asked.data["id"], "per_1");
+        let replied = permission_replied_event("ses_1", "per_1", "reject");
+        assert_eq!(replied.r#type, Event::PermissionReplied);
+        assert_eq!(replied.data["reply"], "reject");
+        assert_eq!(replied.data["requestID"], "per_1");
+    }
 }
 
 /// Version the TS server reports on the wire.
