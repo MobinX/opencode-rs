@@ -7,8 +7,8 @@ Frozen (do not touch): `crates/fetch/`, `bunfetch.rs.backup`, `crates/ai/src/pro
 Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS host).
 
 **Final state (after five parallel agents + integration, `cargo test --workspace` green):**
-FIXED = 145, PARTIAL = 6, ACCEPTED = 2, OPEN = 0 (153 rows total).
-The 6 remaining PARTIAL rows are S10, S15, S17, A22, T25, T26 (listed below).
+FIXED = 150, PARTIAL = 1, ACCEPTED = 2, OPEN = 0 (153 rows total).
+The only remaining PARTIAL row is S10 (event vocabulary); S15, S17, A22, T25, T26 were closed by the second round of 3 agents.
 
 ## 1. `opencode serve` — HTTP API & tools
 
@@ -23,14 +23,14 @@ The 6 remaining PARTIAL rows are S10, S15, S17, A22, T25, T26 (listed below).
 | S07 | high | Worktree create/list/remove semantics (projectID, inventory/strategy, shapes) | `groups/worktree.ts:21` | `handlers/worktree.rs` | FIXED (parity/server) |
 | S08 | high | Provider/model/agent response objects fail TS schemas (location wrapper, fields) | `groups/{provider,model,agent}.ts` | `handlers/{provider,model,agent}.rs` | FIXED (parity/server) |
 | S09 | high | `session.list` filters/pagination ignored; cursor encoding differs | `groups/session.ts:115` | `handlers/session.rs`, `wire.rs` | FIXED (parity/server) |
-| S10 | high | SSE first frame `data:{}` not `{"stream":uuid}`; ~20 event types missing | `schema/event-manifest.ts:45` | `core/src/event.rs` | PARTIAL — first frame + ~13 event types implemented; remaining vocabulary needs further core event-enum work |
+| S10 | high | SSE first frame `data:{}` not `{"stream":uuid}`; ~20 event types missing | `schema/event-manifest.ts:45` | `core/src/event.rs` | PARTIAL — vocabulary expanded to ~100 typed events with TS payloads and SSE `created`; a few reasoning/first-token/input-delta/compaction/retry constructors exist but their emission points are in frozen `prompt.rs`/compaction paths |
 | S11 | high | `session.messages` filter/limit/400/cursor mismatch | `groups/message.ts:23` | `handlers/message.rs` | FIXED (parity/server) |
 | S12 | high | `session.interrupt` shape `{"data":{}}` not `{"interrupted":bool}`, ignores resume | `groups/session.ts:753` | `api.rs` | FIXED (B5 + parity/server resume) |
 | S13 | high | `session.active` returns `{startedAt:true}` not `{type:"running"}` | `groups/session.ts:44` | `handlers/session.rs` | FIXED (B5) |
 | S14 | high | Tool `todo` vs `todowrite` input/output shape | `tool/plugin/todo.ts:12` | `tool/plugin/todo.rs` | FIXED (B3) |
-| S15 | high | Tool `question` input/output shape (forms) | `tool/plugin/question.ts:23` | `tool/plugin/question.rs` | PARTIAL — TS shapes implemented; native form UI still absent (no JS host) |
+| S15 | high | Tool `question` input/output shape (forms) | `tool/plugin/question.ts:23` | `core/src/form/mod.rs`, `tool/plugin/question.rs` | FIXED (round 2) — native core form service, form.created/replied/cancelled events, HTTP reply wakes tool, `{answers}` returned |
 | S16 | high | Tool `edit` requires `filePath`, TS uses `path` | `tool/plugin/edit.ts:21` | `tool/plugin/edit.rs` | FIXED (B3) |
-| S17 | high | Tool `shell` drops `background`, string output vs structured | `tool/plugin/shell.ts:62` | `tool/plugin/shell.rs` | PARTIAL — background + structured output implemented; completion notification still absent |
+| S17 | high | Tool `shell` drops `background`, string output vs structured | `tool/plugin/shell.ts:62` | `tool/plugin/shell.rs` | FIXED (round 2) — shell.created/shell.exited/session.shell.started/ended + session.synthetic notification with shellID, exitCode, output, wallTimeSeconds |
 | S18 | med | `session.remove` does not delete children, no 404 | `groups/session.ts:289` | `handlers/session.rs` | FIXED (parity/server) |
 | S19 | med | `config.update` wrong path (`/api/config` vs `/api/experimental/config`) | `groups/config.ts:51` | `api.rs` | FIXED (B5: both paths accepted, config.shells added) |
 | S20 | med | Missing provider/model/agent/project/pair endpoints | protocol groups | `api.rs` | FIXED (parity/server) |
@@ -104,7 +104,7 @@ The 6 remaining PARTIAL rows are S10, S15, S17, A22, T25, T26 (listed below).
 | A19 | med | Error JSON has no typed `data` | `error.ts:90` | `acp/error.rs` | FIXED (parity/acp) |
 | A20 | med | Strict parsing: string ids/notifications/batches unsupported, no parse errors | `protocol.rs` | `acp/protocol.rs` | FIXED (parity/acp) |
 | A21 | med | cwd/MCP/additionalDirectories ignored | `directories.ts:16` | `agent.rs` | FIXED (parity/acp) |
-| A22 | med | Elicitation unsupported | `elicitation.ts:87` | `acp/elicitation.rs` | PARTIAL — full wire path implemented; native core has no form tool/events to trigger it |
+| A22 | med | Elicitation unsupported | `elicitation.ts:87` | `acp/elicitation.rs`, `core/src/form/` | FIXED (round 2) — form.created triggers elicitation/create, answers map back into forms, cancellation settles forms |
 | A23 | low | No message size limit | `acp.ts:36` | `acp/lib.rs` | FIXED (parity/acp, 32 MiB) |
 | A24 | low | Agent name/version differs (`opencode-rust` vs `OpenCode`) | `service.ts:154` | `agent.rs` | FIXED (B4) |
 
@@ -136,8 +136,8 @@ The 6 remaining PARTIAL rows are S10, S15, S17, A22, T25, T26 (listed below).
 | T22 | med | `models` command source/refresh differs | `models.ts:13` | `handlers/models.rs` | FIXED (parity/tui) |
 | T23 | med | Recent/favorite model cycling absent | `keybind.ts:169` | `tui/app.rs` | FIXED (parity/tui) |
 | T24 | high | Positional project directory ignored | `default.ts:22` | `run/run.rs` | FIXED (B1) |
-| T25 | high | `--server`/`--standalone` ignored (TUI in-process only) | `default.ts:49` | `run/run.rs` | PARTIAL — private server/endpoint probed and shown in status; TUI still uses local engine |
-| T26 | med | Project rename API missing | `server/handlers/project.ts:7` | `handlers/project.rs` | PARTIAL — server endpoint + TUI handler exist; top-level `main.rs` dispatch arm still needed |
+| T25 | high | `--server`/`--standalone` ignored (TUI in-process only) | `default.ts:49` | `run/run.rs`, `tui/src/remote.rs` | FIXED (round 2) — private/remote server, typed client for all session/model/permission operations, SSE feed into renderer |
+| T26 | med | Project rename API missing | `server/handlers/project.ts:7` | `cli/src/main.rs`, `handlers/project.rs` | FIXED (round 2) — `project` dispatch arm + `project rename/list` via client.project_update |
 | T27 | high | TUI session deletion + `session.deleted` handling absent | `dialog-session-list.tsx:264` | `tui/app.rs` | FIXED (parity/tui) |
 | T28 | med | Session export/import flags/dirs/sanitize missing | `commands.ts:496` | `handlers/session.rs` | FIXED (parity/tui) |
 | T29 | high | Worktree dialog and `run --worktree` missing | `dialog-workspaces.tsx:242` | `tui/app.rs` | FIXED (parity/tui) |
@@ -193,5 +193,6 @@ The 6 remaining PARTIAL rows are S10, S15, S17, A22, T25, T26 (listed below).
 - **B1–B5**: auto-approve/config, tool schemas, slash commands, ACP quick wins, server config/interrupt/active/query decoding.
 - **Parallel branches**: `parity/permission`, `parity/plugin`, `parity/acp`, `parity/tui`, `parity/server`, all merged into `main`.
 - **Integration fixes** (`4d59dd1`): ACP exhaustive event match for new permission events; ACP permission-bridge test aligned with TS default allow ruleset and rule precedence; server permission ruleset now reads/writes the ordered core `Rule` set.
-- **Verification**: `cargo test --workspace` → exit 0, 0 failures.
+- **Round 2 (3 agents, 2 tasks each)**: `parity2/events` (S10/S17), `parity2/forms` (S15/A22), `parity2/cli` (T25/T26) merged; conflicts in `event.rs`/`form.rs` resolved by keeping the expanded event vocabulary and removing a duplicate legacy form publish.
+- **Verification**: `cargo test --workspace` → exit 0, 0 failures (after round 2; first attempt hit a disk-full linker error, fixed by removing finished agents' `target/` dirs, freeing 14 GB).
 - **Frozen code untouched**: `crates/fetch/`, `bunfetch.rs.backup`, `crates/ai/src/provider/openai.rs`, `crates/core/src/session/prompt.rs`, `crates/core/src/session/context.rs`.
