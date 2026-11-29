@@ -17,16 +17,16 @@ fn session_exists(store: &crate::store::Store, session_id: &str) -> bool {
     store.sessions.iter().any(|session| session.info.id == session_id)
 }
 
-/// TS `Permission.Rule` uses `{ action, resource, effect }`; the core service
-/// uses a `{ "action:pattern": policy }` map.
-pub fn wire_rule(rule: &opencode_core::permission::Permission) -> Value {
+/// TS `Permission.Rule` uses `{ action, resource, effect }`.
+pub fn wire_rule(rule: &opencode_core::permission::rule::Rule) -> Value {
+    use opencode_core::permission::Policy;
     json!({
         "action": rule.action,
-        "resource": rule.pattern,
-        "effect": match rule.policy {
-            opencode_core::permission::Policy::Allow => "allow",
-            opencode_core::permission::Policy::Deny => "deny",
-            opencode_core::permission::Policy::Ask => "ask",
+        "resource": rule.resource,
+        "effect": match rule.effect {
+            Policy::Allow => "allow",
+            Policy::Deny => "deny",
+            Policy::Ask => "ask",
         },
     })
 }
@@ -56,7 +56,12 @@ fn wire_pending(pending: &opencode_core::permission::Pending) -> Value {
 /// `GET /api/permission` — TS ruleset shape.
 pub fn list(store: &Shared) -> Value {
     let store = store.lock().expect("store lock poisoned");
-    json!(store.permission.rules.iter().map(wire_rule).collect::<Vec<_>>())
+    json!(store
+        .permission
+        .configured_rules()
+        .iter()
+        .map(wire_rule)
+        .collect::<Vec<_>>())
 }
 
 /// `GET /api/permission/request` — `{ location: { directory }, data: [...] }`.
@@ -254,7 +259,9 @@ pub fn respond(store: &Shared, id: &str, approved: bool) -> Value {
 /// `PATCH /api/permission` — TS `[{ action, resource, effect }]` ruleset (and
 /// the legacy `{ "action:resource": "policy" }` map).
 pub fn set(store: &Shared, rules: Value) -> Value {
-    let mut map = std::collections::BTreeMap::new();
+    use opencode_core::permission::rule::Rule;
+    use opencode_core::permission::Policy;
+    let mut parsed = Vec::new();
     if let Some(items) = rules.as_array() {
         for rule in items {
             let action = rule.get("action").and_then(Value::as_str).unwrap_or_default();
@@ -263,21 +270,37 @@ pub fn set(store: &Shared, rules: Value) -> Value {
                 .or_else(|| rule.get("pattern"))
                 .and_then(Value::as_str)
                 .unwrap_or("*");
-            let effect = rule
+            let effect = match rule
                 .get("effect")
                 .or_else(|| rule.get("policy"))
                 .and_then(Value::as_str)
-                .unwrap_or("ask");
-            map.insert(format!("{action}:{resource}"), effect.to_owned());
+                .unwrap_or("ask")
+            {
+                "allow" => Policy::Allow,
+                "deny" => Policy::Deny,
+                _ => Policy::Ask,
+            };
+            parsed.push(Rule::new(action, resource, effect));
         }
     } else if let Some(entries) = rules.as_object() {
         for (key, value) in entries {
-            map.insert(key.clone(), value.as_str().unwrap_or("ask").to_owned());
+            let (action, resource) = key.split_once(':').unwrap_or((key.as_str(), "*"));
+            let effect = match value.as_str().unwrap_or("ask") {
+                "allow" => Policy::Allow,
+                "deny" => Policy::Deny,
+                _ => Policy::Ask,
+            };
+            parsed.push(Rule::new(action, resource, effect));
         }
     }
     let mut store = store.lock().expect("store lock poisoned");
-    store.permission.set(map);
-    json!(store.permission.rules.iter().map(wire_rule).collect::<Vec<_>>())
+    store.permission.replace_rules(parsed);
+    json!(store
+        .permission
+        .configured_rules()
+        .iter()
+        .map(wire_rule)
+        .collect::<Vec<_>>())
 }
 
 /// Saved permissions (`/api/permission/saved`).

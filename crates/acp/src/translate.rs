@@ -152,6 +152,8 @@ pub fn event_updates(event: &Payload, cwd: &str, session_id: &str, state: &mut T
         | Event::SessionInboxEnqueued
         | Event::SessionInboxDelivered
         | Event::SessionToolInputEnded
+        | Event::PermissionAsked
+        | Event::PermissionReplied
         | Event::ProjectUpdated
         | Event::ServerConnected => Vec::new(),
     }

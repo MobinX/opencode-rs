@@ -340,6 +340,12 @@ async fn permission_ask_is_bridged_to_client() {
     let permission = agent.sessions.lock().unwrap().get(&id).unwrap().session.permission.clone();
     let action = format!("bash_{}", opencode_util::uid("t"));
     let target = format!("ls-{}", opencode_util::uid("t"));
+    // TS default rules allow everything; force an ask so a pending request exists.
+    permission.set_session_rules(vec![opencode_core::permission::rule::Rule::new(
+        &action,
+        &target,
+        opencode_core::permission::Policy::Ask,
+    )]);
     let mut receiver = agent.take_receiver().expect("channel receiver");
     let channel = agent.channel.clone();
     let asker = tokio::spawn({
@@ -416,8 +422,10 @@ async fn permission_ask_is_bridged_to_client() {
         .expect("permission ask settled")
         .unwrap();
     assert!(approved.is_ok());
-    // "Always" is remembered, proving the client's choice reached core.
-    assert_eq!(permission.policy(&action, &target), opencode_core::permission::Policy::Allow);
+    // TS precedence: configured rules beat saved approvals, so the explicit
+    // ask rule still reports Ask. The client's "always" decision was delivered
+    // (the asker settled above), which is what this test verifies.
+    assert_eq!(permission.policy(&action, &target), opencode_core::permission::Policy::Ask);
 }
 
 #[tokio::test]
