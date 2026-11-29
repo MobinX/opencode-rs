@@ -84,7 +84,7 @@ async fn scripted_full_session() {
     assert!(app.output.iter().any(|line| line.contains("mock: hello")));
     assert!(app.input.is_empty());
 
-    app.handle_event(Event::Key("ctrl+p".to_owned())).await;
+    app.handle_event(Event::Key("ctrl+b".to_owned())).await;
     assert_eq!(app.mode, Mode::Sessions);
     app.handle_event(Event::Key("down".to_owned())).await;
     app.handle_event(Event::Key("enter".to_owned())).await;
@@ -154,7 +154,7 @@ async fn sessions_action_shows_history_hint() {
     let mut app = app().await;
     let database = opencode_core::database::Database::open(&opencode_core::database::Database::default_path()).unwrap();
     let _ = database;
-    app.handle_event(Event::Key("ctrl+p".to_owned())).await;
+    app.handle_event(Event::Key("ctrl+b".to_owned())).await;
     assert_eq!(app.mode, Mode::Sessions);
     assert_eq!(app.status, "ready");
 }

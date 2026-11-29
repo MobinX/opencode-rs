@@ -120,11 +120,11 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 | T10 | med | Shift/Alt/Ctrl+Enter modifiers lost; Ctrl+C quits with text | `keybind.ts:211` | `tui/event.rs:39` | OPEN |
 | T11 | med | Prompt history path/shape differs | `app.tsx:763` | `tui/history.rs:17` | OPEN |
 | T12 | high | Resume flags ignored on launch | `default.ts:67` | `run/run.rs:79` | OPEN |
-| T13 | med | `/new`, `/clear` not dispatched | `app.tsx:795` | `tui/app.rs:232` | OPEN |
+| T13 | med | `/new`, `/clear` not dispatched | `app.tsx:795` | `tui/app.rs:232` | FIXED (B2) |
 | T14 | high | Session switch shows empty transcript | `routes/session/index.tsx:429` | `tui/app.rs:245` | OPEN |
 | T15 | med | No session tabs/recent/unread | `keybind.ts:113` | `tui/app.rs:19` | OPEN |
-| T16 | crit | No slash command dispatch (~25 aliases sent to model) | `app.tsx:789+` | `tui/app.rs:135` | OPEN |
-| T17 | high | `ctrl+p` bound to Sessions, not command palette | `keybind.ts:57` | `ui/keymap.rs:59` | OPEN |
+| T16 | crit | No slash command dispatch (~25 aliases sent to model) | `app.tsx:789+` | `tui/app.rs:135` | PARTIAL (B2: all TS names/aliases resolved and dispatched; 10 deeper actions not yet implemented) |
+| T17 | high | `ctrl+p` bound to Sessions, not command palette | `keybind.ts:57` | `ui/keymap.rs:59` | PARTIAL (B2: ctrl+p now palette; sessions on ctrl+b, not TS leader binding) |
 | T18 | high | CLI `session delete` missing | `commands.ts:490` | `handlers/session.rs:6` | OPEN |
 | T19 | med | CLI command/flag coverage gaps | `commands.ts:149+` | `commands.rs:28` | OPEN |
 | T20 | high | Configurable keybindings absent; defaults conflict | `keybind.ts:45+` | `ui/keymap.rs:43` | OPEN |

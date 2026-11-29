@@ -16,6 +16,8 @@ pub enum Action {
     Home,
     End,
     Sessions,
+    /// TS binds `ctrl+p` to the command palette.
+    Palette,
     Models,
     Help,
     Diff,
@@ -56,7 +58,8 @@ impl Default for Keymap {
                 ("down".to_owned(), Action::Down),
                 ("home".to_owned(), Action::Home),
                 ("end".to_owned(), Action::End),
-                ("ctrl+p".to_owned(), Action::Sessions),
+                ("ctrl+p".to_owned(), Action::Palette),
+                ("ctrl+b".to_owned(), Action::Sessions),
                 ("ctrl+m".to_owned(), Action::Models),
                 ("ctrl+h".to_owned(), Action::Help),
                 ("ctrl+d".to_owned(), Action::Diff),

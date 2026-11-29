@@ -73,7 +73,7 @@ impl App {
             cursor: 0,
             output: vec![
                 "⌬ OpenCode (Rust)".to_owned(),
-                "Type a prompt and press Enter. Ctrl+P sessions, Ctrl+M models, Ctrl+D diff, Ctrl+H help.".to_owned(),
+                "Type a prompt or /command and press Enter. Ctrl+P commands, Ctrl+B sessions, Ctrl+M models, Ctrl+H help.".to_owned(),
             ],
             status: "ready".to_owned(),
             quit: false,
@@ -132,15 +132,20 @@ impl App {
     }
 
     /// Submit the input through the real session engine without blocking the UI loop.
-    pub fn submit(&mut self) {
+    pub async fn submit(&mut self) {
         let prompt = self.input.trim().to_owned();
         if prompt.is_empty() {
             return;
         }
-        self.output.push(format!("> {prompt}"));
-        self.history.push(&prompt);
         self.input.clear();
         self.cursor = 0;
+        // TS dispatches slash commands before creating a user message.
+        if let Some(command) = crate::commands::resolve(&prompt) {
+            self.execute_command(command).await;
+            return;
+        }
+        self.output.push(format!("> {prompt}"));
+        self.history.push(&prompt);
         self.status = "thinking".to_owned();
 
         let mut session = self.session.clone();
@@ -152,6 +157,73 @@ impl App {
             let _ = sender.send((result, session));
         });
         self.prompt_rx = Some(receiver);
+    }
+
+    /// Dispatch a resolved slash command without sending it to the model.
+    async fn execute_command(&mut self, command: crate::commands::Command) {
+        use crate::commands::Command;
+        match command {
+            Command::Help => {
+                self.output.extend(crate::commands::HELP.iter().map(|line| (*line).to_owned()));
+                self.mode = Mode::Help;
+                self.status = "ready".to_owned();
+            }
+            Command::Exit => self.quit = true,
+            Command::Sessions => {
+                self.status = "Loading session history…".to_owned();
+                let config = self.config.clone();
+                let auto = self.session.permission.auto;
+                if let Ok(database) = opencode_core::database::Database::open(
+                    &opencode_core::database::Database::default_path(),
+                ) {
+                    self.sessions = database
+                        .list_sessions()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|info| {
+                            Session::restore_with(&database, &info.id, &config, auto).ok()
+                        })
+                        .collect();
+                }
+                self.mode = Mode::Sessions;
+                self.selection = 0;
+                self.status = "ready".to_owned();
+            }
+            Command::Models => {
+                self.mode = Mode::Models;
+                let models = self.model_labels();
+                self.selection = models
+                    .iter()
+                    .position(|model| model == &self.config.model)
+                    .unwrap_or(0);
+            }
+            Command::Mcp => {
+                self.mode = Mode::Mcp;
+                self.selection = 0;
+                self.status = "ready".to_owned();
+            }
+            Command::New | Command::Clear => {
+                let config = self.config.clone();
+                let auto = self.session.permission.auto;
+                let directory = std::path::PathBuf::from(&self.session.info.location.directory);
+                self.session = Session::create_with(&directory, &config, auto);
+                self.output = vec![
+                    "⌬ OpenCode (Rust)".to_owned(),
+                    format!("new session: {}", self.session.info.id),
+                ];
+                self.status = "ready".to_owned();
+                self.mode = Mode::Normal;
+            }
+            Command::Rename(name) if !name.is_empty() => {
+                self.session.update_title(name);
+                self.output.push(format!("session renamed: {}", self.session.info.title));
+                self.status = "ready".to_owned();
+            }
+            Command::Rename(_) => self.status = "usage: /rename <name>".to_owned(),
+            other => {
+                self.status = format!("{other:?} is not implemented in the native TUI yet");
+            }
+        }
     }
 
     async fn poll_prompt(&mut self) {
@@ -232,6 +304,11 @@ impl App {
     async fn handle_action(&mut self, action: Action) {
         match action {
             Action::Quit => self.quit = true,
+            Action::Palette => {
+                self.mode = Mode::Help;
+                self.output.extend(crate::commands::HELP.iter().map(|line| (*line).to_owned()));
+                self.status = "commands (type / to dispatch)".to_owned();
+            }
             Action::Close | Action::Tab => {
                 if self.mode == Mode::Permission {
                     if let Some(id) = self.pending_permission.take() {
@@ -241,7 +318,7 @@ impl App {
                 self.mode = Mode::Normal;
             }
             Action::Submit => match self.mode {
-                Mode::Normal => self.submit(),
+                Mode::Normal => self.submit().await,
                 Mode::Sessions => {
                     let labels = self.session_labels();
                     if let Some(session) = self.sessions.get(self.selection).cloned() {
