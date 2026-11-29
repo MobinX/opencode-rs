@@ -55,10 +55,19 @@ impl Drop for FileLock {
 #[cfg(test)]
 mod tests {
     use super::FileLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn locks_are_exclusive() {
-        let path = std::env::temp_dir().join(format!("opencode-lock-{}", crate::uid("t")));
+        // Must not mint through identifier::create(): the fixture test in
+        // identifier.rs asserts exact counter values while this runs in
+        // parallel inside the same test binary.
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "opencode-lock-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut first = FileLock::open(&path).unwrap();
         assert!(first.try_lock().unwrap());
         let mut second = FileLock::open(&path).unwrap();
