@@ -35,13 +35,21 @@ pub fn Commands() -> Spec {
             Spec::make("models").describe("List available models"),
             Spec::make("stats").describe("Show session statistics"),
             Spec::make("mini").describe("Start mini, the interface in the terminal's scrollback"),
-            Spec::make("run").describe("Run a prompt non-interactively"),
+            Spec::make("run")
+                .describe("Run a prompt non-interactively")
+                .flags(vec![
+                    Flag::boolean("fork", "Fork the session before continuing"),
+                    Flag::string("agent", "Agent to use"),
+                    Flag::string("format", "Output format (choices: default, json)"),
+                    Flag::repeatable_string("file", "File to attach to the message"),
+                    Flag::string("title", "Session title"),
+                ]),
             Spec::make("serve")
                 .describe("Start the OpenCode server")
                 .flags(vec![
                     Flag::string("hostname", ""),
                     Flag::string("port", ""),
-                    Flag::string("cors", "Additional allowed CORS origin (repeat for multiple origins)"),
+                    Flag::repeatable_string("cors", "Additional allowed CORS origin (repeat for multiple origins)"),
                     // Started by the service manager: registers service.json for
                     // client discovery (same as a plain `serve` here).
                     Flag::boolean("service", ""),

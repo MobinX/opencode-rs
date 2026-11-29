@@ -6,6 +6,8 @@ pub struct Flag {
     pub alias: Option<&'static str>,
     pub description: &'static str,
     pub takes_value: bool,
+    /// May be passed multiple times; occurrences land in `Parsed.multi`.
+    pub repeatable: bool,
 }
 
 impl Flag {
@@ -15,6 +17,7 @@ impl Flag {
             alias: None,
             description,
             takes_value: false,
+            repeatable: false,
         }
     }
 
@@ -24,6 +27,17 @@ impl Flag {
             alias: None,
             description,
             takes_value: true,
+            repeatable: false,
+        }
+    }
+
+    pub const fn repeatable_string(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            alias: None,
+            description,
+            takes_value: true,
+            repeatable: true,
         }
     }
 

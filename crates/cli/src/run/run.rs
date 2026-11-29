@@ -6,7 +6,7 @@ use opencode_core::{session::Session, tool, Result};
 use opencode_plugin::load_builtins;
 use opencode_plugin_abi::Registry;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -16,6 +16,8 @@ pub struct Options {
     pub registry: Registry,
     pub host_ids: Vec<String>,
     pub flags: BTreeMap<String, String>,
+    /// Occurrences of repeatable value flags (e.g. `--file`), in order.
+    pub multi: BTreeMap<String, Vec<String>>,
     pub positional: Vec<String>,
 }
 
@@ -60,6 +62,7 @@ impl Options {
             registry: tools,
             host_ids,
             flags: parsed.flags.clone(),
+            multi: parsed.multi.clone(),
             positional: parsed.positional.clone(),
         }
     }
@@ -82,21 +85,283 @@ pub async fn interactive(options: &Options) -> Result<()> {
 
 /// `run` command: one prompt, streamed to stdout, then exit.
 pub async fn noninteractive(options: &Options) -> Result<()> {
+    let format = options.flags.get("format").map(String::as_str).unwrap_or("default");
+    if format != "default" && format != "json" {
+        return Err(opencode_core::Error::Usage(format!("Invalid value for --format: {format} (choices: default, json)")));
+    }
+    let json = format == "json";
+    // TS: `Error: You must provide a message` (as a json error row with --format json).
     let prompt = options.prompt_text();
     if prompt.is_empty() {
-        println!("usage: opencode run <prompt>");
-        return Ok(());
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "error",
+                    "timestamp": opencode_util::now_ms(),
+                    "sessionID": "",
+                    "error": { "type": "unknown", "message": "You must provide a message" },
+                })
+            );
+        } else {
+            eprintln!("Error: You must provide a message");
+        }
+        std::process::exit(1);
     }
-    let mut session = Session::create(&options.directory);
-    let sink: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|delta| {
-        print!("{delta}");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-    });
-    session
-        .prompt(&prompt, &options.config, &options.registry, Some(sink))
-        .await?;
-    println!();
-    Ok(())
+    // TS: `--fork requires --continue or --session`.
+    let resume = options.flags.contains_key("continue")
+        || options.flags.contains_key("session");
+    if options.flags.contains_key("fork") && !resume {
+        return Err(opencode_core::Error::Usage("--fork requires --continue or --session".to_owned()));
+    }
+    let agent = match options.flags.get("agent") {
+        Some(name) => {
+            const AGENTS: &[&str] = &["build", "plan", "general"];
+            if !AGENTS.contains(&name.as_str()) {
+                return Err(opencode_core::Error::Usage(format!("Agent not found: \"{name}\"")));
+            }
+            name.clone()
+        }
+        None => "build".to_owned(),
+    };
+
+    let database = opencode_core::database::Database::open(
+        &opencode_core::database::Database::default_path(),
+    )?;
+    let mut session = if let Some(id) = options.flags.get("session").cloned() {
+        // TS: continue the session, or create it (adopting the given id) if absent.
+        Session::restore(&database, &id).unwrap_or_else(|_| {
+            let mut created = Session::create(&options.directory);
+            created.info.id = id;
+            created
+        })
+    } else if options.flags.contains_key("continue") {
+        Session::open_or_create(&options.directory, &database)?
+    } else {
+        Session::create(&options.directory)
+    };
+    if options.flags.contains_key("fork") {
+        // Fork: a fresh session carrying over the conversation, parented to the source.
+        let source = session.clone();
+        let mut forked = Session::create(&options.directory);
+        forked.info.parent_id = Some(source.info.id.clone());
+        forked.info.title = source.info.title.clone();
+        forked.info.title_fixed = source.info.title_fixed;
+        forked.messages = source.messages.clone();
+        session = forked;
+    }
+    if let Some(title) = options.flags.get("title") {
+        session.update_title(title.clone());
+    }
+    // Persist the session row up front (TS registers the session before prompting),
+    // so resumed ids are durable even if the run fails.
+    session.persist(&database)?;
+
+    let files = options.multi.get("file").cloned().unwrap_or_default();
+    let (prompt_text, attachments) = attachments::inline(&options.directory, &prompt, &files)?;
+
+    // Kept alive until the end of the function; Drop aborts the emitter task.
+    let _emitter;
+    let sink: Option<Arc<dyn Fn(&str) + Send + Sync>> = if json {
+        // --format json streams part rows instead of raw text deltas.
+        _emitter = json_events::Emitter::start(session.bus.clone(), session.info.id.clone());
+        None
+    } else {
+        Some(Arc::new(|delta: &str| {
+            print!("{delta}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }))
+    };
+    let result = session
+        .prompt_with_agent(&agent, &prompt_text, Some(attachments), &options.config, &options.registry, sink)
+        .await;
+    session.persist(&database)?;
+    match result {
+        Ok(_) if json => Ok(()),
+        Ok(_) => {
+            println!();
+            Ok(())
+        }
+        Err(error) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "error",
+                        "timestamp": opencode_util::now_ms(),
+                        "sessionID": session.info.id,
+                        "error": { "type": "unknown", "message": error.to_string() },
+                    })
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+/// `--file` handling: text files are inlined into the prompt (TS reads text
+/// attachments into the message); every attachment is recorded on the stored
+/// user message as `{ type: "file", url, filename, mime }`.
+mod attachments {
+    use super::*;
+
+    fn mime_of(path: &std::path::Path) -> String {
+        match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "txt" | "md" | "rs" | "py" | "js" | "ts" | "json" | "toml" | "yaml" | "yml"
+            | "sh" | "html" | "css" | "csv" | "log" => "text/plain".to_owned(),
+            "png" => "image/png".to_owned(),
+            "jpg" | "jpeg" => "image/jpeg".to_owned(),
+            "gif" => "image/gif".to_owned(),
+            "webp" => "image/webp".to_owned(),
+            "pdf" => "application/pdf".to_owned(),
+            _ => "application/octet-stream".to_owned(),
+        }
+    }
+
+    pub fn inline(
+        directory: &Path,
+        prompt: &str,
+        files: &[String],
+    ) -> Result<(String, Vec<serde_json::Value>)> {
+        let mut text = prompt.to_owned();
+        let mut records = Vec::new();
+        for entry in files {
+            let path = if std::path::Path::new(entry).is_absolute() {
+                PathBuf::from(entry)
+            } else {
+                directory.join(entry)
+            };
+            let mime = mime_of(&path);
+            let filename = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| entry.clone());
+            let url = format!("file://{}", path.display());
+            records.push(serde_json::json!({
+                "type": "file",
+                "url": url,
+                "filename": filename,
+                "mime": mime,
+            }));
+            let bytes = std::fs::read(&path).map_err(|error| {
+                opencode_core::Error::Usage(format!("Failed to read --file {entry}: {error}"))
+            })?;
+            // Text attachments are readable by the model only if inlined.
+            let is_text = mime == "text/plain"
+                || std::str::from_utf8(&bytes).is_ok();
+            if is_text {
+                let body = String::from_utf8_lossy(&bytes);
+                text.push_str(&format!("\n\n--- file: {filename} ---\n{body}\n--- end of {filename} ---"));
+            } else {
+                text.push_str(&format!("\n\n[attached binary file: {filename} ({mime})]"));
+            }
+        }
+        Ok((text, records))
+    }
+}
+
+/// `--format json` output: mirrors the TS CLI's part rows — one JSON line per
+/// part update, `{"type": ..., "timestamp": ..., "sessionID": ..., "part": ...}`.
+mod json_events {
+    use super::*;
+    use opencode_core::event::{Event, Payload};
+    use serde_json::Value;
+
+    pub struct Emitter {
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Emitter {
+        pub fn start(bus: opencode_core::bus::Bus, session_id: String) -> Self {
+            let mut receiver = bus.subscribe();
+            // Per-text-ordinal accumulation and timing, like TS part updates.
+            let mut text = std::collections::BTreeMap::<usize, (String, i64)>::new();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok(payload) = receiver.recv().await else { break };
+                    let Payload { r#type: event, data } = payload;
+                    let row = match event {
+                        Event::SessionStepStarted => Some((
+                            "step_start",
+                            serde_json::json!({
+                                "id": opencode_util::uid("prt"),
+                                "sessionID": data.get("sessionID"),
+                                "messageID": data.get("assistantMessageID"),
+                                "type": "step-start",
+                            }),
+                        )),
+                        Event::SessionTextStarted | Event::SessionTextDelta => {
+                            let ordinal = data.get("ordinal").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let amid = data.get("assistantMessageID").and_then(Value::as_str).unwrap_or("");
+                            let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
+                            let entry = text.entry(ordinal).or_insert_with(|| (String::new(), opencode_util::now_ms() as i64));
+                            entry.0.push_str(delta);
+                            let now = opencode_util::now_ms() as i64;
+                            let part_id = format!(
+                                "prt_{}_text-{ordinal}",
+                                amid.strip_prefix("msg_").unwrap_or(amid)
+                            );
+                            Some((
+                                "text",
+                                serde_json::json!({
+                                    "id": part_id,
+                                    "sessionID": data.get("sessionID"),
+                                    "messageID": amid,
+                                    "type": "text",
+                                    "text": entry.0,
+                                    "time": { "start": entry.1, "end": now },
+                                }),
+                            ))
+                        }
+                        Event::SessionToolCalled => Some((
+                            "tool",
+                            serde_json::json!({
+                                "id": opencode_util::uid("prt"),
+                                "sessionID": data.get("sessionID"),
+                                "messageID": data.get("assistantMessageID"),
+                                "type": "tool",
+                                "callID": data.get("id"),
+                                "state": { "status": "pending", "input": data.get("input") },
+                            }),
+                        )),
+                        Event::SessionStepEnded => Some((
+                            "step_finish",
+                            serde_json::json!({
+                                "id": opencode_util::uid("prt"),
+                                "sessionID": data.get("sessionID"),
+                                "messageID": data.get("assistantMessageID"),
+                                "type": "step-finish",
+                                "reason": data.get("finish"),
+                                "cost": data.get("cost"),
+                                "tokens": data.get("tokens"),
+                            }),
+                        )),
+                        _ => None,
+                    };
+                    if let Some((kind, part)) = row {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "type": kind,
+                                "timestamp": opencode_util::now_ms(),
+                                "sessionID": part.get("sessionID").cloned().unwrap_or(Value::Null),
+                                "part": part,
+                            })
+                        );
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        let _ = session_id;
+                    }
+                }
+            });
+            Self { handle }
+        }
+    }
+
+    impl Drop for Emitter {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
 }
 
 

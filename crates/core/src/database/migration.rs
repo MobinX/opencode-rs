@@ -18,7 +18,8 @@ pub const MIGRATIONS: &[&str] = &[
         version TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        share TEXT
+        share TEXT,
+        parent_id TEXT
     )",
     "CREATE INDEX IF NOT EXISTS session_project ON session(project_id)",
     "CREATE TABLE IF NOT EXISTS message (
@@ -51,6 +52,13 @@ pub const MIGRATIONS: &[&str] = &[
 pub fn migrate(connection: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     for statement in MIGRATIONS {
         connection.execute(statement, [])?;
+    }
+    // Older databases predate the session.parent_id column (fork linkage).
+    let has_parent_id = connection
+        .prepare("SELECT 1 FROM pragma_table_info('session') WHERE name = 'parent_id'")?
+        .exists([])?;
+    if !has_parent_id {
+        connection.execute("ALTER TABLE session ADD COLUMN parent_id TEXT", [])?;
     }
     Ok(())
 }

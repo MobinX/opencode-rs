@@ -75,6 +75,8 @@ impl Spec {
 pub struct Parsed {
     pub command: Vec<String>,
     pub flags: BTreeMap<String, String>,
+    /// All occurrences of repeatable value flags, in order.
+    pub multi: BTreeMap<String, Vec<String>>,
     pub positional: Vec<String>,
 }
 
@@ -133,7 +135,11 @@ pub fn parse(spec: &Spec, args: &[String]) -> Result<Parsed, String> {
                     index += 1;
                     args.get(index).cloned().unwrap_or_default()
                 });
-                parsed.flags.insert(definition.name.to_owned(), value);
+                if definition.repeatable {
+                    parsed.multi.entry(definition.name.to_owned()).or_default().push(value);
+                } else {
+                    parsed.flags.insert(definition.name.to_owned(), value);
+                }
             } else {
                 parsed.flags.insert(definition.name.to_owned(), "true".to_owned());
             }
@@ -149,10 +155,12 @@ pub fn parse(spec: &Spec, args: &[String]) -> Result<Parsed, String> {
             };
             if definition.takes_value {
                 index += 1;
-                parsed.flags.insert(
-                    definition.name.to_owned(),
-                    args.get(index).cloned().unwrap_or_default(),
-                );
+                let value = args.get(index).cloned().unwrap_or_default();
+                if definition.repeatable {
+                    parsed.multi.entry(definition.name.to_owned()).or_default().push(value);
+                } else {
+                    parsed.flags.insert(definition.name.to_owned(), value);
+                }
             } else {
                 parsed.flags.insert(definition.name.to_owned(), "true".to_owned());
             }

@@ -22,6 +22,9 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Protocol: {0}")]
     Protocol(#[from] opencode_protocol::Error),
+    /// CLI usage/validation error; displayed verbatim.
+    #[error("{0}")]
+    Usage(String),
     #[error("MaxSteps: the agent exceeded the configured step limit")]
     MaxSteps,
 }

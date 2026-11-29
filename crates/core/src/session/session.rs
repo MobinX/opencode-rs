@@ -81,14 +81,28 @@ impl Session {
         registry: &Registry,
         on_text: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     ) -> Result<Message> {
+        self.prompt_with_agent("build", text, None, config, registry, on_text).await
+    }
+
+    /// `Session.prompt` with an explicit agent name (recorded on the assistant
+    /// messages) and optional attachments recorded on the user message.
+    pub async fn prompt_with_agent(
+        &mut self,
+        agent: &str,
+        text: &str,
+        files: Option<Vec<serde_json::Value>>,
+        config: &Config,
+        registry: &Registry,
+        on_text: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    ) -> Result<Message> {
         if self.info.title == "New session" {
             let title: String = text.chars().take(48).collect();
             self.update_title(title);
         }
-        let user_message = message::user(&self.info.id, text);
+        let user_message = message::user_with_files(&self.info.id, text, files);
         self.messages.push(user_message);
 
-        let result = prompt::prompt(self, config, registry, on_text).await;
+        let result = prompt::prompt_as(self, config, registry, on_text, agent).await;
         self.info.touch(opencode_util::now_ms() as i64);
         match result {
             Ok(message) => Ok(message),

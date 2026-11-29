@@ -4,6 +4,12 @@ use opencode_protocol::types::{Message, Model, MsgTime, Part, TokenUsage};
 use opencode_util::uid;
 
 pub fn user(session_id: &str, text: &str) -> Message {
+    user_with_files(session_id, text, None)
+}
+
+/// Like `user`, but records the attachments (TS `Prompt.FileAttachment`-style
+/// metadata: `{ type: "file", url, filename, mime }`) on the stored row.
+pub fn user_with_files(session_id: &str, text: &str, files: Option<Vec<serde_json::Value>>) -> Message {
     Message::User {
         id: uid("msg"),
         session_id: session_id.to_owned(),
@@ -12,7 +18,7 @@ pub fn user(session_id: &str, text: &str) -> Message {
             ..MsgTime::default()
         },
         text: text.to_owned(),
-        files: None,
+        files,
         agents: None,
         skills: None,
         metadata: None,

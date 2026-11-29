@@ -38,9 +38,9 @@ impl Database {
     pub fn save_session(&self, info: &Info) -> Result<(), Error> {
         let connection = self.connection()?;
         connection.execute(
-            "INSERT INTO session (id, project_id, directory, title, version, created_at, updated_at, share)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated_at=excluded.updated_at, share=excluded.share",
+            "INSERT INTO session (id, project_id, directory, title, version, created_at, updated_at, share, parent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated_at=excluded.updated_at, share=excluded.share, parent_id=excluded.parent_id",
             params![
                 info.id,
                 info.project_id,
@@ -50,6 +50,7 @@ impl Database {
                 info.created(),
                 info.updated(),
                 info.share.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()),
+                info.parent_id,
             ],
         )?;
         Ok(())
@@ -58,7 +59,7 @@ impl Database {
     pub fn list_sessions(&self) -> Result<Vec<Info>, Error> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id, project_id, directory, title, version, created_at, updated_at, share FROM session ORDER BY updated_at DESC",
+            "SELECT id, project_id, directory, title, version, created_at, updated_at, share, parent_id FROM session ORDER BY updated_at DESC",
         )?;
         let rows = statement.query_map([], |row| {
             let share: Option<String> = row.get(7)?;
@@ -75,7 +76,7 @@ impl Database {
                     archiving: None,
                     compacting: None,
                 },
-                parent_id: None,
+                parent_id: row.get(8)?,
                 cost: 0.0,
                 tokens: Default::default(),
                 outcome: None,

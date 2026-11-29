@@ -27,6 +27,17 @@ pub async fn prompt(
     registry: &Registry,
     on_text: Option<TextSink>,
 ) -> Result<Message> {
+    prompt_as(session, config, registry, on_text, "build").await
+}
+
+/// Same loop, but the created assistant messages record `agent`.
+pub async fn prompt_as(
+    session: &mut Session,
+    config: &Config,
+    registry: &Registry,
+    on_text: Option<TextSink>,
+    agent: &str,
+) -> Result<Message> {
     let (provider_id, model_id) = config.model();    let session_id = session.info.id.clone();
     let model = Model {
         provider_id: provider_id.clone(),
@@ -202,7 +213,7 @@ pub async fn prompt(
                     streamed: Some(opencode_util::now_ms() as i64),
                     completed: Some(opencode_util::now_ms() as i64),
                 },
-                agent: "build".to_owned(),
+                agent: agent.to_owned(),
                 model: model.clone(),
                 parts,
                 snapshot: Some(Snapshot { start: snapshot.clone(), end: Some(snapshot.clone()), files: Vec::new() }),
@@ -275,7 +286,7 @@ pub async fn prompt(
                 streamed: Some(opencode_util::now_ms() as i64),
                 completed: None,
             },
-            agent: "build".to_owned(),
+            agent: agent.to_owned(),
             model: model.clone(),
             parts,
             snapshot: Some(Snapshot { start: snapshot.clone(), end: None, files: Vec::new() }),
