@@ -43,6 +43,19 @@ impl Spec {
         self
     }
 
+    /// The spec reached by walking `path` from this one (root itself for an
+    /// empty path).
+    pub fn walk<'a>(&'a self, path: &[String]) -> Option<&'a Spec> {
+        let mut current = self;
+        for name in path {
+            current = current
+                .commands
+                .iter()
+                .find(|c| &c.name == name || c.aliases.contains(&name.as_str()))?;
+        }
+        Some(current)
+    }
+
     pub fn help(&self) -> String {
         let mut out = format!("{}\n\n{}\n\nCommands:\n", self.name, self.description);
         for command in &self.commands {
@@ -91,21 +104,27 @@ pub fn parseServerURL(value: &str) -> Result<url::Url, String> {
 pub fn parse(spec: &Spec, args: &[String]) -> Result<Parsed, String> {
     let mut parsed = Parsed::default();
     let mut index = 0;
+    // Flags resolve against the deepest command entered so far, falling back
+    // to the root spec (so global flags work after the subcommand, mirroring
+    // the TS CLI's "opencode <subcommand> [flags]" usage).
+    let mut current = spec;
     while index < args.len() {
         let arg = &args[index];
         if arg == "--help" || arg == "-h" {
-            return Err(spec.help());
+            return Err(current.help());
         }
-        if arg == "--version" {
-            return Err(env!("CARGO_PKG_VERSION").to_owned());
+        if arg == "--version" || arg == "-v" {
+            // TS prints `opencode v2.2.0`; the wire-facing version constant is
+            // the same one /api/info reports.
+            return Err(format!("opencode v{}", opencode_core::event::SERVER_VERSION));
         }
         if let Some(flag) = arg.strip_prefix("--") {
             let (name, inline) = flag.split_once('=').map_or((flag, None), |(name, value)| (name, Some(value.to_owned())));
-            let definition = spec.flags.iter().find(|f| f.name == name).or_else(|| {
-                spec.flags
-                    .iter()
-                    .find(|f| f.alias == Some(name))
-            });
+            let definition = current
+                .flags
+                .iter()
+                .find(|f| f.name == name || f.alias == Some(name))
+                .or_else(|| spec.flags.iter().find(|f| f.name == name || f.alias == Some(name)));
             let Some(definition) = definition else {
                 return Err(format!("Unknown option: --{name}"));
             };
@@ -120,7 +139,11 @@ pub fn parse(spec: &Spec, args: &[String]) -> Result<Parsed, String> {
             }
         } else if arg.starts_with('-') && arg.len() > 1 {
             let alias = &arg[1..];
-            let definition = spec.flags.iter().find(|f| f.alias == Some(alias));
+            let definition = current
+                .flags
+                .iter()
+                .find(|f| f.alias == Some(alias))
+                .or_else(|| spec.flags.iter().find(|f| f.alias == Some(alias)));
             let Some(definition) = definition else {
                 return Err(format!("Unknown option: -{alias}"));
             };
@@ -133,8 +156,10 @@ pub fn parse(spec: &Spec, args: &[String]) -> Result<Parsed, String> {
             } else {
                 parsed.flags.insert(definition.name.to_owned(), "true".to_owned());
             }
-        } else if parsed.command.is_empty() && spec.commands.iter().any(|c| c.name == *arg || c.aliases.contains(&arg.as_str())) {
+        } else if spec.walk(&parsed.command).and_then(|s| s.commands.iter().find(|c| c.name == *arg || c.aliases.contains(&arg.as_str()))).is_some() {
             parsed.command.push(arg.clone());
+            // Descend so the subcommand's own flags become resolvable.
+            current = spec.walk(&parsed.command).expect("just matched");
         } else {
             parsed.positional.push(arg.clone());
         }

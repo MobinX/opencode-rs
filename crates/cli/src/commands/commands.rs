@@ -16,7 +16,7 @@ pub fn Commands() -> Spec {
         Flag::string("session", "Session ID to continue, or to create if it does not exist").with_alias("s"),
         Flag::string("prompt", "Prompt to use"),
         Flag::boolean("mock", "Use the offline mock provider (Rust port)"),
-        Flag::string("model", "Model to use (provider/model)"),
+        Flag::string("model", "Model to use (provider/model)").with_alias("m"),
         Flag::string("port", "Port for the Rust HTTP server"),
         Flag::boolean("no-plugins", "Do not load any plugins"),
     ];
@@ -36,7 +36,19 @@ pub fn Commands() -> Spec {
             Spec::make("stats").describe("Show session statistics"),
             Spec::make("mini").describe("Start mini, the interface in the terminal's scrollback"),
             Spec::make("run").describe("Run a prompt non-interactively"),
-            Spec::make("serve").describe("Start the OpenCode server"),
+            Spec::make("serve")
+                .describe("Start the OpenCode server")
+                .flags(vec![
+                    Flag::string("hostname", ""),
+                    Flag::string("port", ""),
+                    Flag::string("cors", "Additional allowed CORS origin (repeat for multiple origins)"),
+                    // Started by the service manager: registers service.json for
+                    // client discovery (same as a plain `serve` here).
+                    Flag::boolean("service", ""),
+                    // Accepted for TS parity; the Rust server does not implement
+                    // a stdio transport yet.
+                    Flag::boolean("stdio", ""),
+                ]),
             Spec::make("debug").describe("Debug commands"),
             Spec::make("mcp").describe("Manage MCP servers"),
             Spec::make("plugin").describe("Manage plugins"),

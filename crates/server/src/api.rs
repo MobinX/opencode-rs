@@ -32,8 +32,22 @@ impl Server {
     }
 
     pub async fn listen(&self, port: u16) -> std::io::Result<()> {
+        let (_, listener) = self.bind(port).await?;
+        self.listen_bound(listener).await
+    }
+
+    /// Binds 127.0.0.1:{port} (port 0 = OS-assigned) so the caller can learn
+    /// the actual port before registering service discovery.
+    pub async fn bind(&self, port: u16) -> std::io::Result<(std::net::SocketAddr, TcpListener)> {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-        eprintln!("opencode server listening on http://127.0.0.1:{}", port);
+        let addr = listener.local_addr()?;
+        Ok((addr, listener))
+    }
+
+    /// Serves on an already-bound listener (used with OS-assigned ports).
+    pub async fn listen_bound(&self, listener: TcpListener) -> std::io::Result<()> {
+        let port = listener.local_addr()?.port();
+        eprintln!("opencode server listening on http://127.0.0.1:{port}");
         loop {
             let (stream, _) = listener.accept().await?;
             let store = self.store.clone();
