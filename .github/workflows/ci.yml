@@ -7,5 +7,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y cmake perl
-      - run: cargo test --workspace
+      - name: cargo test --workspace
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee /tmp/test.log
+      - name: Report failure tail (public annotations)
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          log = open('/tmp/test.log', errors='replace').read()
+          # cargo prints the error/failure block near the end; keep a generous tail
+          tail = log[-14000:]
+          for i in range(0, len(tail), 900):
+              chunk = tail[i:i+900]
+              msg = chunk.replace('\r', '').replace('\n', '%0A')
+              print(f"::error::ci-log-part-{i//900+1}::{msg}")
+          PY
       - run: cargo build --release --bin opencode
