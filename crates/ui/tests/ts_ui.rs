@@ -2,7 +2,7 @@
 
 use opencode_ui::buffer::{Buffer, Rect};
 use opencode_ui::style::Style;
-use opencode_ui::widgets::StatusBar;
+use opencode_ui::widgets::{Markdown, StatusBar};
 use opencode_ui::widget::Widget;
 use serde_json::Value;
 
@@ -27,6 +27,15 @@ fn status_bar_matches_typescript_fixture_line() {
         .map(|x| buffer.cells[20 * 100 + x].ch)
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn code_fence_spans_advance_columns() {
+    let mut buffer = Buffer::new(40, 4);
+    Markdown::new("```rust\nfn main() {}\n```").render(&mut buffer, Rect::new(0, 0, 40, 4));
+    let rendered: String = (0..40).map(|x| buffer.cells[x].ch).collect();
+    assert!(rendered.contains("fn"), "got {rendered:?}");
+    assert!(!rendered.trim_start().starts_with("fmain"), "spans collapsed: {rendered:?}");
 }
 
 #[test]

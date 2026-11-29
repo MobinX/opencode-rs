@@ -82,10 +82,84 @@ impl Options {
 
 /// Default command: open the TUI.
 pub async fn interactive(options: &Options) -> Result<()> {
-    let session = Session::create_with(&options.directory, &options.config, options.auto);
-    let mut app = opencode_tui::App::new(session, options.config.clone(), options.registry.clone());
+    let directory = worktree_directory(options)?;
+    let config = if directory == options.directory {
+        options.config.clone()
+    } else {
+        Config::load(&directory)
+    };
+
+    // `--standalone` starts a private server for this TUI process instead of
+    // relying on the background service. The TUI keeps using its in-process
+    // session engine, but the HTTP surface is live for other clients.
+    if options.flags.get("standalone").map(String::as_str) == Some("true") {
+        let server = Arc::new(opencode_server::Server::new(config.clone(), options.registry.clone()));
+        let (_address, listener) = server.bind(0).await?;
+        let task = server.clone();
+        tokio::spawn(async move {
+            let _ = task.listen_bound(listener).await;
+        });
+    }
+    if let Some(url) = options.flags.get("server") {
+        if let Ok(client) = opencode_protocol::Client::new(url.clone()).config_get().await {
+            let _ = client;
+            let _ = std::env::set_var("OPENCODE_SERVER_URL", url);
+        } else {
+            eprintln!("warning: could not reach server at {url}; using local session engine");
+        }
+    }
+
+    // TS `default.ts`: `--continue` resumes the last session and `--session`
+    // adopts the given id (creating it when it does not exist).
+    let database = opencode_core::database::Database::open(
+        &opencode_core::database::Database::default_path(),
+    )?;
+    let session = if let Some(id) = options.flags.get("session").cloned() {
+        Session::restore_with(&database, &id, &config, options.auto).unwrap_or_else(|_| {
+            let mut created = Session::create_with(&directory, &config, options.auto);
+            created.info.id = id;
+            created
+        })
+    } else if options.flags.contains_key("continue") {
+        Session::open_or_create_with(&directory, &database, &config, options.auto)?
+    } else {
+        Session::create_with(&directory, &config, options.auto)
+    };
+    let _ = session.persist(&database);
+
+    let mut app = opencode_tui::App::new(session, config, options.registry.clone());
     app.run(opencode_tui::TerminalSource).await?;
     Ok(())
+}
+
+/// `run --worktree[=name]` creates an isolated git worktree and returns its path.
+fn worktree_directory(options: &Options) -> Result<PathBuf> {
+    let Some(value) = options.flags.get("worktree") else {
+        return Ok(options.directory.clone());
+    };
+    let name = if value.is_empty() || value == "true" {
+        format!("wt-{}", opencode_util::uid("t"))
+    } else {
+        value.clone()
+    };
+    let target = options
+        .directory
+        .parent()
+        .unwrap_or(&options.directory)
+        .join(&name);
+    let output = std::process::Command::new("git")
+        .args(["worktree", "add", "-b", &name])
+        .arg(&target)
+        .current_dir(&options.directory)
+        .output()
+        .map_err(|error| opencode_core::Error::Usage(format!("worktree failed: {error}")))?;
+    if !output.status.success() {
+        return Err(opencode_core::Error::Usage(format!(
+            "worktree failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(target)
 }
 
 /// `run` command: one prompt, streamed to stdout, then exit.
@@ -130,20 +204,21 @@ pub async fn noninteractive(options: &Options) -> Result<()> {
         None => "build".to_owned(),
     };
 
+    let directory = worktree_directory(options)?;
     let database = opencode_core::database::Database::open(
         &opencode_core::database::Database::default_path(),
     )?;
     let mut session = if let Some(id) = options.flags.get("session").cloned() {
         // TS: continue the session, or create it (adopting the given id) if absent.
         Session::restore_with(&database, &id, &options.config, options.auto).unwrap_or_else(|_| {
-            let mut created = Session::create_with(&options.directory, &options.config, options.auto);
+            let mut created = Session::create_with(&directory, &options.config, options.auto);
             created.info.id = id;
             created
         })
     } else if options.flags.contains_key("continue") {
-        Session::open_or_create_with(&options.directory, &database, &options.config, options.auto)?
+        Session::open_or_create_with(&directory, &database, &options.config, options.auto)?
     } else {
-        Session::create_with(&options.directory, &options.config, options.auto)
+        Session::create_with(&directory, &options.config, options.auto)
     };
     if options.flags.contains_key("fork") {
         // Fork: a fresh session carrying over the conversation, parented to the source.
@@ -205,7 +280,7 @@ pub async fn noninteractive(options: &Options) -> Result<()> {
     };
 
     let files = options.multi.get("file").cloned().unwrap_or_default();
-    let (prompt_text, attachments) = attachments::inline(&options.directory, &prompt, &files)?;
+    let (prompt_text, attachments) = attachments::inline(&directory, &prompt, &files)?;
 
     // Kept alive until the end of the function; Drop aborts the emitter task.
     let _emitter;

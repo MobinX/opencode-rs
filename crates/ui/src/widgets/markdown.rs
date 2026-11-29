@@ -30,8 +30,11 @@ impl Widget for Markdown<'_> {
                 continue;
             }
             if in_code {
+                // Each highlight span occupies its own column; writing every
+                // span at `area.x` collapses the line into a single cell.
+                let mut column = area.x;
                 for span in highlight::highlight_with_language(line, language) {
-                    let _ = buffer.write(area.x, area.y + row, &span.text, Style::default().fg(Color::Gray));
+                    column += buffer.write(column, area.y + row, &span.text, Style::default().fg(Color::Gray));
                 }
             } else if let Some(heading) = line.strip_prefix("# ") {
                 buffer.write(area.x, area.y + row, heading, Style::default().fg(Color::BrightCyan).bold());
