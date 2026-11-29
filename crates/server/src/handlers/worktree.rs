@@ -2,6 +2,28 @@
 use crate::store::Shared;
 use serde_json::{json, Value};
 
+#[derive(Debug, Clone)]
+pub struct WorktreeFailure {
+    pub message: String,
+    pub force_required: Option<bool>,
+}
+
+impl WorktreeFailure {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            force_required: None,
+        }
+    }
+
+    pub fn force(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            force_required: Some(true),
+        }
+    }
+}
+
 fn root(store: &Shared) -> std::path::PathBuf {
     store
         .lock()
@@ -12,8 +34,8 @@ fn root(store: &Shared) -> std::path::PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
-/// `GET /api/worktree?projectID=...` — worktrees of the project root.
-pub fn list(store: &Shared, _project_id: Option<&str>) -> Value {
+/// Discover worktrees from git and record them in the server inventory.
+pub fn refresh(store: &Shared) {
     let directory = root(store);
     let output = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
@@ -23,60 +45,95 @@ pub fn list(store: &Shared, _project_id: Option<&str>) -> Value {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
-            .map(|path| {
-                let name = std::path::Path::new(path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                json!({ "directory": path, "name": name, "projectID": _project_id })
-            })
+            .map(|path| json!({ "directory": path, "strategy": "git" }))
             .collect::<Vec<_>>(),
-        _ => vec![json!({
-            "directory": directory.to_string_lossy(),
-            "name": directory.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        })],
+        _ => vec![json!({ "directory": directory.to_string_lossy(), "strategy": "git" })],
     };
-    json!(items)
+    let mut store = store.lock().expect("store lock poisoned");
+    store.worktrees = items;
 }
 
-/// `POST /api/worktree` — create a git worktree named `name` under
-/// `<root>/.opencode/worktrees/<name>` on a new branch `opencode/<name>`.
-pub fn create(store: &Shared, name: &str) -> Result<Value, String> {
+/// `GET /api/worktree?projectID=...` — TS `Worktree.List`: raw array of
+/// `{ directory, strategy? }` (no `{ data }` wrapper).
+pub fn list(store: &Shared) -> Value {
+    {
+        let store = store.lock().expect("store lock poisoned");
+        if !store.worktrees.is_empty() {
+            return json!(store.worktrees);
+        }
+    }
+    refresh(store);
+    store
+        .lock()
+        .expect("store lock poisoned")
+        .worktrees
+        .clone()
+        .into()
+}
+
+/// `POST /api/worktree` — create a git worktree. Returns `Worktree.Info`.
+pub fn create(store: &Shared, input: &Value) -> Result<Value, WorktreeFailure> {
+    let name = input.get("name").and_then(Value::as_str).unwrap_or_default();
     if name.is_empty() {
-        return Err("worktree name is required".to_owned());
+        return Err(WorktreeFailure::new("Worktree name is required"));
     }
     let directory = root(store);
-    let target = directory.join(".opencode").join("worktrees").join(name);
+    let parent = input
+        .get("directory")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| directory.join(".opencode").join("worktrees"));
+    let target = parent.join(name);
     if target.exists() {
-        return Err(format!("worktree {name} already exists"));
+        return Err(WorktreeFailure::new(format!(
+            "Worktree destination already exists: {}",
+            target.display()
+        )));
     }
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let branch = input
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("opencode/{name}"));
+    let source = input
+        .get("from")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| "HEAD".to_owned());
     let output = std::process::Command::new("git")
-        .args([
-            "worktree",
-            "add",
-            "-b",
-            &format!("opencode/{name}"),
-            target.to_string_lossy().as_ref(),
-        ])
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&target)
+        .arg(&source)
         .current_dir(&directory)
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| WorktreeFailure::new(error.to_string()))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(WorktreeFailure::force(
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
     }
-    Ok(json!({
-        "directory": target.to_string_lossy(),
-        "name": name,
-    }))
+    let path = target.to_string_lossy().into_owned();
+    {
+        let mut store = store.lock().expect("store lock poisoned");
+        if !store.worktrees.iter().any(|item| item["directory"] == json!(path)) {
+            store
+                .worktrees
+                .push(json!({ "directory": path, "strategy": "git" }));
+        }
+    }
+    Ok(json!({ "directory": path }))
 }
 
-/// `DELETE /api/worktree?projectID=...&directory=...&force=...` — remove the
-/// worktree at `directory` (the SDK sends the worktree path), like
-/// `Worktree.remove` in TS.
-pub fn remove(store: &Shared, directory: &str, force: bool) -> Result<(), String> {
+/// `DELETE /api/worktree` — remove a saved worktree.
+pub fn remove(store: &Shared, input: &Value) -> Result<(), WorktreeFailure> {
+    let directory = input.get("directory").and_then(Value::as_str).unwrap_or_default();
     if directory.is_empty() {
-        return Err("worktree directory is required".to_owned());
+        return Err(WorktreeFailure::new("Worktree directory is required"));
     }
+    let force = input.get("force").and_then(Value::as_bool).unwrap_or(false);
     let root_dir = root(store);
     let mut args = vec!["worktree".to_owned(), "remove".to_owned()];
     if force {
@@ -87,11 +144,16 @@ pub fn remove(store: &Shared, directory: &str, force: bool) -> Result<(), String
         .args(&args)
         .current_dir(&root_dir)
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| WorktreeFailure::new(error.to_string()))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(WorktreeFailure::force(
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
     }
-    // Best-effort: delete the managed branch the create step made.
+    {
+        let mut store = store.lock().expect("store lock poisoned");
+        store.worktrees.retain(|item| item["directory"] != json!(directory));
+    }
     let name = std::path::Path::new(directory)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

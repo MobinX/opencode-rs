@@ -31,7 +31,7 @@ impl Client {
         let status = response.status().as_u16();
         let text = response.text().await?;
         if status >= 400 {
-            return Err(Error::Request { status, body: text });
+            return Err(Error::from_response(status, &text));
         }
         if text.is_empty() {
             return Ok(Value::Null);
@@ -39,37 +39,46 @@ impl Client {
         Ok(serde_json::from_str(&text)?)
     }
 
+    /// Unwrap the TS `{ data: ... }` read envelope.
+    pub async fn data(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+        let value = self.call(method, path, body).await?;
+        if let Some(data) = value.get("data") {
+            return Ok(data.clone());
+        }
+        Ok(value)
+    }
+
     pub async fn session_list(&self) -> Result<Vec<Info>, Error> {
-        let value = self.call("GET", "/api/session", None).await?;
+        let value = self.data("GET", "/api/session", None).await?;
         Ok(serde_json::from_value(value)?)
     }
 
     pub async fn session_get(&self, id: &str) -> Result<Info, Error> {
-        let value = self.call("GET", &format!("/api/session/{id}"), None).await?;
+        let value = self.data("GET", &format!("/api/session/{id}"), None).await?;
         Ok(serde_json::from_value(value)?)
     }
 
     pub async fn session_create(&self, body: Value) -> Result<Info, Error> {
-        let value = self.call("POST", "/api/session", Some(body)).await?;
+        let value = self.data("POST", "/api/session", Some(body)).await?;
         Ok(serde_json::from_value(value)?)
     }
 
     pub async fn message_list(&self, session_id: &str) -> Result<Vec<Value>, Error> {
-        let value = self.call("GET", &format!("/api/session/{session_id}/message"), None).await?;
+        let value = self.data("GET", &format!("/api/session/{session_id}/message"), None).await?;
         Ok(serde_json::from_value(value)?)
     }
 
     pub async fn message_prompt(&self, session_id: &str, parts: Vec<Value>) -> Result<Value, Error> {
-        self.call(
+        self.data(
             "POST",
-            &format!("/api/session/{session_id}/message"),
+            &format!("/api/session/{session_id}/prompt"),
             Some(json!({ "parts": parts })),
         )
         .await
     }
 
-    pub async fn config_get(&self) -> Result<Config, Error> {
-        let value = self.call("GET", "/api/config", None).await?;
+    pub async fn config_get(&self) -> Result<Vec<Config>, Error> {
+        let value = self.data("GET", "/api/config", None).await?;
         Ok(serde_json::from_value(value)?)
     }
 }

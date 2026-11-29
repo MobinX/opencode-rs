@@ -1,12 +1,13 @@
 //! Port of `packages/server/src/api.ts` (routing + HTTP server).
 //!
 //! Wire contract (verified against `@opencode/client` + the TS server):
-//! - reads return `{"data": ...}` (list routes add a `cursor` object)
+//! - reads return `{"data": ...}` (location-scoped reads add `{"location": ...}`)
 //! - mutations return `204` with an empty body
 //! - `GET /api/info` is unwrapped and protected by Basic auth (`opencode:<password>`)
-//! - SSE frames are `data: {json}\n\n` only, first frame `server.connected`,
+//! - SSE frames are `data: {json}\n\n`, first frame `server.connected` with a stream id,
 //!   heartbeats are `: heartbeat` comments, `types` is repeated query params.
 
+use crate::auth;
 use crate::handlers;
 use crate::store::{Shared, Store};
 use crate::wire::{self, ApiReply};
@@ -65,10 +66,11 @@ impl Server {
         reply.body.unwrap_or(Value::Null)
     }
 
+    /// Programmatic access including status and headers.
     pub async fn route(&self, method: &str, path: &str, body: Option<Value>) -> ApiReply {
         let (path_only, query) = path.split_once('?').unwrap_or((path, ""));
         let params = query_params(query);
-        handle_request(&self.store, method, path_only, &params, body).await
+        handle_request(&self.store, method, path_only, &params, body, None).await
     }
 }
 
@@ -76,6 +78,7 @@ struct Request {
     method: String,
     path: String,
     authorization: Option<String>,
+    accept: Option<String>,
     content_length: usize,
     body_start: usize,
     websocket: bool,
@@ -101,25 +104,16 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
             let websocket = head
                 .lines()
                 .any(|line| line.to_ascii_lowercase().starts_with("upgrade: websocket"));
-            let authorization = head
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    if name.eq_ignore_ascii_case("authorization") {
-                        Some(value.trim().to_owned())
-                    } else {
-                        None
-                    }
-                });
-            let length = lines
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    if name.eq_ignore_ascii_case("content-length") {
-                        value.trim().parse::<usize>().ok()
-                    } else {
-                        None
-                    }
+            let header = |name: &str| {
+                head.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
                 })
+            };
+            let authorization = header("authorization");
+            let accept = header("accept");
+            let length = header("content-length")
+                .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(0);
             let body_start = end + 4;
             if buffer.len() >= body_start + length {
@@ -127,6 +121,7 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
                     method,
                     path,
                     authorization,
+                    accept,
                     content_length: length,
                     body_start,
                     websocket,
@@ -151,13 +146,15 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
         return Ok(());
     }
 
-    // Basic auth (opencode:<password>) when the server has a configured password.
+    // Basic auth (opencode:<password>) or a signed pairing token.
     let server_password = store.lock().expect("store lock poisoned").password.clone();
     if let Some(expected) = server_password {
-        let ok = request.authorization.as_deref()
-            == Some(format!("Basic {}", basic_token("opencode", &expected)).as_str());
-        if !ok {
-            let response = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nWWW-Authenticate: Basic realm=\"opencode\"\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}";
+        if !auth::authorized(request.authorization.as_deref(), &expected) {
+            let body = json!({ "_tag": "UnauthorizedError", "message": "Unauthorized" }).to_string();
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nWWW-Authenticate: Basic realm=\"opencode\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(response.as_bytes()).await?;
             return stream.flush().await;
         }
@@ -182,12 +179,20 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
             .map(|(_, value)| percent_decode(value))
             .collect();
         let mut receiver = handlers::event::subscribe(&store);
-        let connected = opencode_core::event::server_connected();
-        let first = sse_frame(&connected);
+        let mut extra = store.lock().expect("store lock poisoned").events.subscribe();
+        // TS `EventFeed.subscribe` opens a stream with a random uuid. The id is
+        // delivered in the first `server.connected` frame's `data.stream`.
+        let stream_id = random_uuid();
+        let first = json!({
+            "id": opencode_util::uid("evt"),
+            "type": "server.connected",
+            "data": { "stream": stream_id },
+        });
+        let first = format!("data: {first}\n\n");
         stream
             .write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n{first}"
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache, no-transform\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n{first}"
                 )
                 .as_bytes(),
             )
@@ -198,11 +203,24 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
             tokio::select! {
                 event = receiver.recv() => {
                     let Ok(event) = event else { break };
-                    let name = event.r#type.name();
-                    if !types.is_empty() && !types.iter().any(|wanted| wanted == name) {
+                    let value = core_event(&event);
+                    let name = value["type"].as_str().unwrap_or_default().to_owned();
+                    if !types.is_empty() && !types.iter().any(|wanted| wanted == &name) {
                         continue;
                     }
-                    let frame = sse_frame(&event);
+                    let frame = format!("data: {value}\n\n");
+                    if stream.write_all(frame.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    stream.flush().await?;
+                }
+                event = extra.recv() => {
+                    let Ok(event) = event else { continue };
+                    let name = event["type"].as_str().unwrap_or_default().to_owned();
+                    if !types.is_empty() && !types.iter().any(|wanted| wanted == &name) {
+                        continue;
+                    }
+                    let frame = format!("data: {event}\n\n");
                     if stream.write_all(frame.as_bytes()).await.is_err() {
                         break;
                     }
@@ -219,16 +237,16 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
         return Ok(());
     }
 
-    let reply = handle_request(&store, &request.method, path_only, &query_params(query), body).await;
-    let status_line = match reply.status {
-        200 => "200 OK",
-        204 => "204 No Content",
-        400 => "400 Bad Request",
-        401 => "401 Unauthorized",
-        404 => "404 Not Found",
-        500 => "500 Internal Server Error",
-        other => return write_plain_status(&mut stream, other).await,
-    };
+    let reply = handle_request(
+        &store,
+        &request.method,
+        path_only,
+        &query_params(query),
+        body,
+        request.accept.as_deref(),
+    )
+    .await;
+    let status_line = status_line(reply.status);
     if reply.status == 204 || reply.body.is_none() {
         let response = format!(
             "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -245,34 +263,73 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
     stream.flush().await
 }
 
-async fn write_plain_status(stream: &mut TcpStream, status: u16) -> std::io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(response.as_bytes()).await?;
-    stream.flush().await
+fn status_line(status: u16) -> String {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Unknown",
+    };
+    format!("{status} {reason}")
 }
 
-fn sse_frame(event: &opencode_core::event::Payload) -> String {
-    // to_sse already emits the full `data: {...}\n\n` frame.
-    event.to_sse(&opencode_util::uid("evt"))
+/// Map core events onto the TS event vocabulary. The core permission event is
+/// shared by `permission.asked` / `permission.replied`; the discriminator is
+/// in its payload.
+fn core_event(event: &opencode_core::event::Payload) -> Value {
+    use opencode_core::event::Event as E;
+    let name = match event.r#type {
+        E::SessionPermissions => {
+            if event.data.get("requestID").is_some() {
+                "permission.replied"
+            } else {
+                "permission.asked"
+            }
+        }
+        other => other.name(),
+    };
+    json!({
+        "id": opencode_util::uid("evt"),
+        "type": name,
+        "data": event.data,
+    })
 }
 
-fn basic_token(username: &str, password: &str) -> String {
-    // std-only base64 (the sandbox has no base64 crate wired here).
-    let input = format!("{username}:{password}");
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = input.as_bytes();
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+/// Random UUID v4 (TS `crypto.randomUUID()` for the SSE stream id).
+pub fn random_stream_id() -> String { random_uuid() }
+
+fn random_uuid() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or_default();
+    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut bytes = [0u8; 16];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        let mix = nanos
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(counter.wrapping_mul(1442695040888963407))
+            .wrapping_add((index as u64).wrapping_mul(0x9e3779b97f4a7c15));
+        *byte = (mix >> 24) as u8;
     }
-    out
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]
+    )
 }
 
 fn query_params(query: &str) -> BTreeMap<String, String> {
@@ -287,12 +344,20 @@ fn query_params(query: &str) -> BTreeMap<String, String> {
 }
 
 fn percent_decode(value: &str) -> String {
+    decode_with_plus(value, true)
+}
+
+/// Path segments are percent-decoded but `+` is a literal plus (URL rules).
+fn percent_decode_path(value: &str) -> String {
+    decode_with_plus(value, false)
+}
+
+fn decode_with_plus(value: &str, plus_as_space: bool) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        // TS URLSearchParams decodes `+` as a space.
-        if bytes[index] == b'+' {
+        if plus_as_space && bytes[index] == b'+' {
             out.push(b' ');
             index += 1;
             continue;
@@ -310,14 +375,38 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn body_string(body: &Option<Value>, key: &str) -> String {
+    body.as_ref()
+        .and_then(|body| body.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn location(store: &Shared) -> String {
+    let store = store.lock().expect("store lock poisoned");
+    store
+        .workspace
+        .as_ref()
+        .map(|w| w.root.to_string_lossy().into_owned())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_request(
     store: &Shared,
     method: &str,
     path: &str,
     params: &BTreeMap<String, String>,
     body: Option<Value>,
+    accept: Option<&str>,
 ) -> ApiReply {
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let decoded: Vec<String> = path
+        .trim_matches('/')
+        .split('/')
+        .map(percent_decode_path)
+        .collect();
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
     match (method, segments.as_slice()) {
         ("GET", ["api", "info"]) => ApiReply {
             status: 200,
@@ -330,6 +419,34 @@ async fn handle_request(
                 "capabilities": { "persistentPty": true },
             })),
         },
+        ("POST", ["api", "pair"]) => {
+            let code = random_uuid().replace('-', "");
+            let expires = opencode_util::now_ms() / 1000 + 300;
+            store.lock().expect("store lock poisoned").pairing.insert(code.clone(), expires);
+            wire::raw(json!({ "code": code, "expires_in": 300 }))
+        }
+        ("GET", ["auth", "connect", code]) => {
+            let password = store.lock().expect("store lock poisoned").password.clone();
+            let consumed = {
+                let mut store = store.lock().expect("store lock poisoned");
+                match store.pairing.get(*code) {
+                    Some(expires) if *expires >= opencode_util::now_ms() / 1000 => {
+                        store.pairing.remove(*code);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            match (consumed, password) {
+                (true, Some(password)) => {
+                    wire::raw(json!({ "token": auth::issue_session(&password, opencode_util::now_ms()) }))
+                }
+                _ => {
+                    let _ = accept;
+                    wire::unauthorized("Pairing link expired or already used")
+                }
+            }
+        }
         ("GET", ["api", "status"]) => wire::data(handlers::server::status(store)),
         ("GET", ["api", "event"]) => wire::data(handlers::event::connected()),
         ("GET", ["api", "config"]) => wire::data(handlers::config::get(store)),
@@ -342,14 +459,38 @@ async fn handle_request(
             handlers::config::set(store, body.as_ref().unwrap_or(&Value::Null));
             wire::empty()
         }
-        ("GET", ["api", "project"]) => wire::data(handlers::project::list(store)),
-        ("GET", ["api", "agent"]) => wire::data(handlers::agent::list(store)),
+        ("GET", ["api", "project"]) => wire::raw(handlers::project::list(store)),
+        ("PATCH", ["api", "project", id]) => {
+            let project = handlers::project::update(store, id, body.as_ref().unwrap_or(&Value::Null));
+            match project {
+                Some(project) => wire::raw(project),
+                None => wire::not_found(
+                    "ProjectNotFoundError",
+                    json!({ "projectID": id, "message": format!("Project not found: {id}") }),
+                ),
+            }
+        }
+        ("GET", ["api", "agent"]) => wire::location_data(&location(store), handlers::agent::list(store)),
+        ("GET", ["api", "agent", id]) => match handlers::agent::get(store, id) {
+            Some(agent) => wire::location_data(&location(store), agent),
+            None => wire::not_found(
+                "AgentNotFoundError",
+                json!({ "agentID": id, "message": format!("Agent not found: {id}") }),
+            ),
+        },
+        ("GET", ["api", "provider"]) => wire::location_data(&location(store), handlers::provider::list(store)),
+        ("GET", ["api", "provider", id]) => match handlers::provider::get(store, id) {
+            Some(provider) => wire::location_data(&location(store), provider),
+            None => wire::service_unavailable(&format!("Provider not found: {id}"), "provider"),
+        },
+        ("GET", ["api", "model"]) => wire::location_data(&location(store), handlers::model::list(store)),
+        ("GET", ["api", "model", "default"]) => {
+            wire::location_data(&location(store), handlers::model::default(store))
+        }
         ("GET", ["api", "command"]) => wire::data(handlers::command::list(store)),
         ("GET", ["api", "skill"]) => wire::data(handlers::skill::list(store)),
         ("GET", ["api", "mcp"]) => wire::data(handlers::mcp::list(store)),
         ("GET", ["api", "plugin"]) => wire::data(handlers::plugin::list(store)),
-        ("GET", ["api", "provider"]) => wire::data(handlers::provider::list(store)),
-        ("GET", ["api", "model"]) => wire::data(handlers::model::list(store)),
         ("GET", ["api", "credential"]) => wire::data(handlers::credential::list(store)),
         ("GET", ["api", "credential", id]) => wire::data(handlers::credential::get(store, id)),
         ("POST", ["api", "credential", id]) => {
@@ -364,21 +505,43 @@ async fn handle_request(
         ("GET", ["api", "permission", "request"]) => {
             wire::raw(handlers::permission::pending_list(store))
         }
+        ("GET", ["api", "permission", "saved"]) => {
+            wire::data(handlers::permission::saved_list(store, params.get("projectID").map(String::as_str)))
+        }
+        ("PATCH", ["api", "permission", "saved", id]) => {
+            match handlers::permission::saved_update(store, id, body.as_ref().unwrap_or(&Value::Null)) {
+                Some(saved) => wire::data(saved),
+                None => wire::not_found(
+                    "PermissionSavedNotFoundError",
+                    json!({ "id": id, "message": format!("Saved permission not found: {id}") }),
+                ),
+            }
+        }
+        ("DELETE", ["api", "permission", "saved", id]) => {
+            if handlers::permission::saved_remove(store, id) {
+                wire::empty()
+            } else {
+                wire::not_found(
+                    "PermissionSavedNotFoundError",
+                    json!({ "id": id, "message": format!("Saved permission not found: {id}") }),
+                )
+            }
+        }
+        ("GET", ["api", "session", id, "permission"]) => {
+            handlers::permission::session_pending(store, id, None)
+        }
+        ("POST", ["api", "session", id, "permission"]) => {
+            handlers::permission::ask(store, id, body.as_ref().unwrap_or(&Value::Null))
+        }
+        ("GET", ["api", "session", id, "permission", request_id]) => {
+            handlers::permission::session_pending(store, id, Some(request_id))
+        }
         ("POST", ["api", "session", id, "permission", request_id, "reply"]) => {
-            let response = body
-                .as_ref()
-                .and_then(|body| body.get("decision").or_else(|| body.get("response")))
-                .and_then(Value::as_str)
-                .unwrap_or("reject")
-                .to_owned();
-            handlers::permission::reply(store, id, request_id, &response);
-            wire::empty()
+            handlers::permission::reply(store, id, request_id, body.as_ref().unwrap_or(&Value::Null))
         }
         ("GET", ["api", "permission"]) => wire::data(handlers::permission::list(store)),
         ("PATCH", ["api", "permission"]) | ("POST", ["api", "permission"]) => {
-            let rules = serde_json::from_value(body.unwrap_or(Value::Null)).unwrap_or_default();
-            handlers::permission::set(store, rules);
-            wire::empty()
+            wire::data(handlers::permission::set(store, body.unwrap_or(Value::Null)))
         }
         ("POST", ["api", "oauth", "remote", "authorize"]) => {
             wire::data(handlers::oauth::authorize_remote(store, body.as_ref().unwrap_or(&Value::Null)).await)
@@ -403,44 +566,29 @@ async fn handle_request(
         ("GET", ["api", "flag"]) => wire::data(handlers::flag::list(store)),
         ("GET", ["api", "migration"]) => wire::data(handlers::migration::status(store)),
         ("GET", ["api", "usage"]) => wire::data(handlers::usage::get(store)),
+        ("GET", ["api", "experimental", "usage", "limits"]) => {
+            wire::location_data(&location(store), json!(handlers::usage::limits(store)))
+        }
         ("GET", ["api", "vcs"]) => wire::data(handlers::vcs::status(store)),
-        ("GET", ["api", "worktree"]) => wire::data(handlers::worktree::list(
-            store,
-            params.get("projectID").map(String::as_str),
-        )),
+        ("GET", ["api", "worktree"]) => wire::raw(handlers::worktree::list(store)),
         ("POST", ["api", "worktree"]) => {
-            let name = body
-                .as_ref()
-                .and_then(|body| body.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            match handlers::worktree::create(store, &name) {
-                Ok(value) => wire::data(value),
-                Err(error) => wire::error(500, &error),
+            match handlers::worktree::create(store, body.as_ref().unwrap_or(&Value::Null)) {
+                Ok(value) => wire::raw(value),
+                Err(error) => wire::worktree_error(&error.message, error.force_required),
             }
         }
         ("DELETE", ["api", "worktree"]) => {
-            // SDK sends { projectID, directory, force } in the body.
-            let directory = body
-                .as_ref()
-                .and_then(|body| body.get("directory"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| params.get("directory").cloned())
-                .unwrap_or_default();
-            let force = body
-                .as_ref()
-                .and_then(|body| body.get("force"))
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| params.get("force").map(String::as_str) == Some("true"));
-            match handlers::worktree::remove(store, &directory, force) {
+            match handlers::worktree::remove(store, body.as_ref().unwrap_or(&Value::Null)) {
                 Ok(()) => wire::empty(),
-                Err(error) => wire::error(500, &error),
+                Err(error) => wire::worktree_error(&error.message, error.force_required),
             }
         }
-        ("POST", ["api", "worktree", "refresh"]) => wire::empty(),
+        ("POST", ["api", "worktree", "refresh"]) => {
+            handlers::worktree::refresh(store);
+            wire::empty()
+        }
         ("GET", ["api", "location"]) => wire::data(handlers::location::list(store)),
+        ("POST", ["api", "location", "reload"]) => wire::empty(),
         ("GET", ["api", "machine"]) => wire::data(handlers::machine::list(store)),
         ("GET", ["api", "artifact"]) => wire::data(handlers::artifact::list(store)),
         ("GET", ["api", "automation"]) => wire::data(handlers::automation::list(store)),
@@ -450,14 +598,7 @@ async fn handle_request(
         ("GET", ["api", "debug", "agents"]) => wire::data(handlers::debug::agents(store)),
         ("GET", ["api", "form", id]) => wire::data(handlers::form::get(store, id)),
         ("POST", ["api", "generate"]) => wire::data(
-            handlers::generate::text(
-                store,
-                body.as_ref()
-                    .and_then(|body| body.get("prompt"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )
-            .await,
+            handlers::generate::text(store, &body_string(&body, "prompt")).await,
         ),
         ("GET", ["api", "integration"]) => wire::data(handlers::integration::list(store)),
         ("GET", ["api", "job"]) => wire::data(handlers::job::list(store)),
@@ -466,19 +607,13 @@ async fn handle_request(
         ("GET", ["api", "reference"]) => wire::data(handlers::reference::list(store)),
         ("POST", ["api", "rpc"]) => wire::data(handlers::rpc::call(
             store,
-            body.as_ref()
-                .and_then(|body| body.get("method"))
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            &body_string(&body, "method"),
         )),
         ("GET", ["api", "space"]) => wire::data(handlers::space::list(store)),
         ("GET", ["api", "voice"]) => wire::data(handlers::voice::voices(store)),
         ("POST", ["api", "websearch"]) => wire::data(handlers::websearch::search(
             store,
-            body.as_ref()
-                .and_then(|body| body.get("query"))
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            &body_string(&body, "query"),
         )),
         ("GET", ["api", "pty"]) => wire::data(handlers::pty::list(store)),
         ("GET", ["api", "persistent-pty"]) => wire::data(handlers::persistent_pty::list(store)),
@@ -491,10 +626,7 @@ async fn handle_request(
             handlers::fs::write(
                 store,
                 params.get("path").map(String::as_str).unwrap_or_default(),
-                body.as_ref()
-                    .and_then(|body| body.get("content"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
+                &body_string(&body, "content"),
             );
             wire::empty()
         }
@@ -504,10 +636,7 @@ async fn handle_request(
         )),
         ("POST", ["api", "shell"]) => wire::data(handlers::shell::execute(
             store,
-            body.as_ref()
-                .and_then(|body| body.get("command"))
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            &body_string(&body, "command"),
             body.as_ref()
                 .and_then(|body| body.get("workdir"))
                 .and_then(Value::as_str),
@@ -576,63 +705,307 @@ async fn handle_request(
             handlers::form::remove(store, id);
             wire::empty()
         }
-        ("GET", ["api", "session"]) => wire::page(handlers::session::list(store)),
+
+        // Experimental session endpoints.
+        ("GET", ["api", "experimental", "session", "stats"]) => {
+            wire::data(handlers::session::stats(store, params))
+        }
+        ("POST", ["api", "experimental", "session", "import"]) => {
+            match handlers::session::import(store, body.as_ref().unwrap_or(&Value::Null)) {
+                Some(reply) => reply,
+                None => wire::conflict("Session already exists", ""),
+            }
+        }
+        ("GET", ["api", "experimental", "session", id, "export"]) => {
+            match handlers::session::export(store, id) {
+                Some(value) => wire::data(value),
+                None => wire::session_not_found(id),
+            }
+        }
+        ("POST", ["api", "experimental", "session", id, "wait"]) => {
+            handlers::session::wait(store, id).await.unwrap_or_else(|| wire::session_not_found(id))
+        }
+        ("POST", ["api", "experimental", "session", id, "skill"]) => {
+            if handlers::session::get(store, id).is_none() {
+                wire::session_not_found(id)
+            } else {
+                wire::empty()
+            }
+        }
+        ("GET", ["api", "experimental", "session", id, "log"]) => match handlers::session::get(store, id) {
+            Some(_) => wire::data(json!([])),
+            None => wire::session_not_found(id),
+        },
+        ("GET", ["api", "experimental", "session", id, "instructions", "entries"]) => {
+            handlers::session::instruction_list(store, id)
+                .map(wire::data)
+                .unwrap_or_else(|| wire::session_not_found(id))
+        }
+        ("PUT", ["api", "experimental", "session", id, "instructions", "entries", key]) => {
+            if handlers::session::instruction_put(store, id, key, body.as_ref().unwrap_or(&Value::Null)) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("DELETE", ["api", "experimental", "session", id, "instructions", "entries", key]) => {
+            if handlers::session::instruction_remove(store, id, key) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+
+        // Session routes.
+        ("GET", ["api", "session"]) => handlers::session::list(store, params),
         ("GET", ["api", "session", "active"]) => wire::data(handlers::session::active(store)),
         ("POST", ["api", "session"]) => handlers::session::create(store, body).await,
         ("GET", ["api", "session", id]) => match handlers::session::get(store, id) {
             Some(info) => wire::data(info),
-            None => wire::not_found("SessionNotFound"),
+            None => wire::session_not_found(id),
         },
         ("DELETE", ["api", "session", id]) => {
-            handlers::session::delete(store, id);
-            wire::empty()
+            if handlers::session::delete(store, id) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
         }
         ("PATCH", ["api", "session", id]) => {
-            let title = body
-                .as_ref()
-                .and_then(|body| body.get("title"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            handlers::session::rename(store, id, &title);
-            wire::empty()
+            if handlers::session::update(store, id, body.as_ref().unwrap_or(&Value::Null)) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
         }
-        ("POST", ["api", "session", id, "revert"]) => wire::data(handlers::session::revert(
+        ("POST", ["api", "session", id, "view"]) => {
+            let idle = body
+                .as_ref()
+                .and_then(|body| body.get("idle").and_then(Value::as_i64))
+                .unwrap_or_else(opencode_util::now_ms);
+            if handlers::session::view(store, id, idle) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "environment"]) => {
+            if handlers::session::environment(store, id, body.as_ref().unwrap_or(&Value::Null)) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "fork"]) => {
+            match handlers::session::fork(store, id, body.as_ref().and_then(|body| body.get("before")).and_then(Value::as_str)) {
+                Some(reply) => reply,
+                None => wire::invalid_request("Cannot fork an empty session"),
+            }
+        }
+        ("POST", ["api", "session", id, "agent"]) => {
+            if handlers::session::switch_agent(store, id, &body_string(&body, "agent")) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "model"]) => {
+            if handlers::session::switch_model(store, id, body.as_ref().unwrap_or(&Value::Null)) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "move"]) => {
+            let directory = body_string(&body, "directory");
+            if handlers::session::move_session(store, id, &directory, body.as_ref().and_then(|b| b.get("delivery")).and_then(Value::as_str)) {
+                wire::empty()
+            } else {
+                wire::invalid_request(&format!("Directory does not exist: {directory}"))
+            }
+        }
+        ("POST", ["api", "session", id, "command"]) => {
+            let name = body_string(&body, "name");
+            let commands = handlers::command::list(store);
+            let known = commands
+                .as_array()
+                .map(|items| items.iter().any(|item| item["name"] == json!(name) || item["id"] == json!(name)))
+                .unwrap_or(false);
+            if handlers::session::get(store, id).is_none() {
+                wire::session_not_found(id)
+            } else if !known {
+                wire::not_found(
+                    "CommandNotFoundError",
+                    json!({ "command": name, "message": format!("Command not found: {name}") }),
+                )
+            } else {
+                wire::empty()
+            }
+        }
+        ("POST", ["api", "session", id, "synthetic"]) => {
+            match handlers::session::get(store, id) {
+                None => wire::session_not_found(id),
+                Some(_) => wire::data(json!({
+                    "id": body.as_ref().and_then(|b| b.get("id")).and_then(Value::as_str).unwrap_or(""),
+                    "sessionID": id,
+                    "type": "synthetic",
+                    "payload": body.as_ref().unwrap_or(&Value::Null).clone(),
+                    "delivery": body_string(&body, "delivery"),
+                })),
+            }
+        }
+        ("POST", ["api", "session", id, "shell"]) => {
+            if handlers::session::get(store, id).is_none() {
+                wire::session_not_found(id)
+            } else {
+                wire::empty()
+            }
+        }
+        ("POST", ["api", "session", id, "compact"]) => {
+            match handlers::session::get(store, id) {
+                None => wire::session_not_found(id),
+                Some(_) => wire::data(json!({
+                    "id": opencode_util::uid("msg"),
+                    "sessionID": id,
+                    "type": "compaction",
+                    "payload": {},
+                    "delivery": body_string(&body, "delivery"),
+                })),
+            }
+        }
+        ("POST", ["api", "session", id, "interrupt"]) => {
+            let resume = params.get("resume").map(String::as_str) == Some("true")
+                || body.as_ref().and_then(|b| b.get("resume")).and_then(Value::as_bool) == Some(true);
+            if handlers::session::interrupt(store, id, resume) {
+                wire::raw(json!({ "interrupted": true }))
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "background"]) => {
+            if handlers::session::set_background(store, id) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "generate"]) => {
+            if handlers::session::get(store, id).is_none() {
+                wire::session_not_found(id)
+            } else {
+                wire::data(handlers::generate::text(store, &body_string(&body, "prompt")).await)
+            }
+        }
+        ("POST", ["api", "session", id, "revert", "stage"]) => {
+            let message_id = body_string(&body, "messageID");
+            let files = body.as_ref().and_then(|b| b.get("files")).and_then(Value::as_bool).unwrap_or(false);
+            match handlers::session::revert_stage(store, id, &message_id, files) {
+                Some(value) => wire::data(value),
+                None => wire::message_not_found(id, &message_id),
+            }
+        }
+        ("DELETE", ["api", "session", id, "revert"]) => {
+            if handlers::session::revert_clear(store, id) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "revert", "commit"]) => {
+            if handlers::session::revert_commit(store, id) {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("POST", ["api", "session", id, "revert"]) => match handlers::session::revert(
             store,
             id,
             body.as_ref()
                 .and_then(|body| body.get("index"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize,
-        )),
-        ("POST", ["api", "session", id, "model"]) => {
-            handlers::session::switch_model(store, id, body.as_ref().unwrap_or(&Value::Null));
-            wire::empty()
+        ) {
+            Ok(value) => wire::data(value),
+            Err(reply) => reply,
+        },
+        ("GET", ["api", "session", id, "context"]) => match handlers::session::context(store, id) {
+            Some(value) => wire::data(value),
+            None => wire::session_not_found(id),
+        },
+        ("GET", ["api", "session", id, "diff"]) => match handlers::session::diff(store, id) {
+            Some(value) => wire::data(value),
+            None => wire::session_not_found(id),
+        },
+        ("GET", ["api", "session", id, "inbox"]) => match handlers::session::inbox_list(store, id) {
+            Some(value) => wire::data(value),
+            None => wire::session_not_found(id),
+        },
+        ("DELETE", ["api", "session", id, "inbox", inbox_id]) => {
+            if handlers::session::inbox_cancel(store, id, inbox_id) || handlers::session::get(store, id).is_some() {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
         }
-        ("POST", ["api", "session", id, "interrupt"]) => {
-            handlers::session::interrupt(store, id);
-            // TS returns this unwrapped, not inside `{ data: ... }`.
-            wire::raw(json!({ "interrupted": true }))
+        ("PATCH", ["api", "session", id, "inbox", inbox_id]) => {
+            let delivery = body_string(&body, "delivery");
+            if handlers::session::inbox_update(store, id, inbox_id, &delivery) || handlers::session::get(store, id).is_some() {
+                wire::empty()
+            } else {
+                wire::session_not_found(id)
+            }
+        }
+        ("GET", ["api", "session", id, "form"]) => match handlers::form::session_list(store, id) {
+            Some(value) => wire::data(value),
+            None => wire::session_not_found(id),
+        },
+        ("POST", ["api", "session", id, "form"]) => {
+            match handlers::form::session_create(store, id, body.as_ref().unwrap_or(&Value::Null)) {
+                Some(form) => wire::data(form),
+                None => wire::session_not_found(id),
+            }
+        }
+        ("GET", ["api", "session", id, "form", form_id]) => {
+            match handlers::form::session_get(store, id, form_id) {
+                Some(form) => wire::data(form),
+                None => wire::form_not_found(form_id),
+            }
+        }
+        ("POST", ["api", "session", id, "form", form_id, "reply"]) => {
+            match handlers::form::session_reply(store, id, form_id, body.as_ref().unwrap_or(&Value::Null)) {
+                Some(true) => wire::empty(),
+                Some(false) => wire::conflict("Form already settled", form_id),
+                None => wire::form_not_found(form_id),
+            }
+        }
+        ("DELETE", ["api", "session", id, "form", form_id]) => {
+            let message = body.as_ref().and_then(|b| b.get("message")).and_then(Value::as_str);
+            match handlers::form::session_cancel(store, id, form_id, message) {
+                Some(true) => wire::empty(),
+                Some(false) => wire::conflict("Form already settled", form_id),
+                None => wire::form_not_found(form_id),
+            }
         }
         ("GET", ["api", "session", id, "message"]) => {
             match handlers::message::list_paged(store, id, params) {
                 Some(reply) => reply,
-                None => wire::not_found("SessionNotFound"),
+                None => wire::session_not_found(id),
             }
         }
         ("GET", ["api", "session", id, "message", message_id]) => {
             match handlers::message::get(store, id, message_id) {
                 Some(message) => wire::data(message),
-                None => wire::not_found("MessageNotFound"),
+                None => wire::message_not_found(id, message_id),
             }
         }
-        ("POST", ["api", "session", id, "prompt"]) => handlers::message::prompt(store, id, body)
-            .await
-            .unwrap_or_else(|| wire::not_found("SessionNotFound")),
-        ("POST", ["api", "session", id, "message"]) => handlers::message::prompt(store, id, body)
-            .await
-            .unwrap_or_else(|| wire::not_found("SessionNotFound")),
-        _ => wire::not_found("NotFound"),
+        ("POST", ["api", "session", id, "prompt"]) => {
+            handlers::message::prompt(store, id, body).await
+        }
+        _ => wire::not_found(
+            "UnknownError",
+            json!({ "message": "Not Found", "ref": Value::Null }),
+        ),
     }
 }
 
@@ -648,7 +1021,6 @@ fn hostname() -> String {
 pub fn default_directory() -> std::path::PathBuf {
     std::env::current_dir().unwrap_or_default()
 }
-
 
 /// A stream that replays the already-buffered handshake bytes for reading while
 /// writing to the underlying socket (tokio's `Chain` is read-only).
