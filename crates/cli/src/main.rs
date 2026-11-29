@@ -36,9 +36,12 @@ async fn main() {
             Ok(())
         }
         "acp" => {
-            if let Err(error) =
-                opencode_acp::run_stdio(options.config.clone(), options.registry.clone()).await
-            {
+            // TS sets this before starting the standalone server so clients
+            // are identified as ACP clients in server telemetry/headers.
+            std::env::set_var("OPENCODE_CLIENT", "acp");
+            let acp = opencode_acp::Agent::new(options.config.clone(), options.registry.clone())
+                .with_auto(options.auto);
+            if let Err(error) = opencode_acp::run_stdio_with(acp).await {
                 eprintln!("acp error: {error}");
             }
             Ok(())
