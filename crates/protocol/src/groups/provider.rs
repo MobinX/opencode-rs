@@ -7,5 +7,10 @@ use serde::{Deserialize, Serialize};
 pub struct Provider {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub env: Vec<String>,
+    #[serde(default)]
+    pub activation: String,
+    #[serde(default)]
+    pub package: String,
 }

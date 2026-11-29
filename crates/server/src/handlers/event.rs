@@ -2,9 +2,14 @@
 use crate::store::Shared;
 use serde_json::{json, Value};
 
-/// The first event of every stream must be `server.connected` (see the TS event feed).
+/// The first event of every stream must be `server.connected` with the stream
+/// uuid in its `data` (see the TS event feed).
 pub fn connected() -> Value {
-    json!({ "type": "server.connected", "data": {} })
+    json!({
+        "id": opencode_util::uid("evt"),
+        "type": "server.connected",
+        "data": { "stream": crate::api::random_stream_id() },
+    })
 }
 
 pub fn subscribe(store: &Shared) -> tokio::sync::broadcast::Receiver<opencode_core::event::Payload> {

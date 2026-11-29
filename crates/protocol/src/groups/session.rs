@@ -43,7 +43,7 @@ pub struct Info {
     pub project_id: ProjectID,
     #[serde(rename = "location")]
     pub location: Location,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "parentID", default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub title: String,
     #[serde(default)]

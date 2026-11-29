@@ -7,7 +7,64 @@ use opencode_core::permission;
 use opencode_core::session::Session;
 use opencode_core::workspace::Workspace;
 use opencode_plugin_abi::Registry;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
+
+/// Server-owned session state that the core `Session.Info` wire struct does not
+/// carry (the core crate is shared with the CLI/TUI and cannot be extended here).
+#[derive(Clone, Debug, Default)]
+pub struct SessionMeta {
+    pub agent: Option<String>,
+    /// TS `Model.Ref`: `{ id, providerID, variant? }`.
+    pub model: Option<serde_json::Value>,
+    pub metadata: Option<serde_json::Value>,
+    /// TS `Permission.Ruleset`: `[{ action, resource, effect }]`.
+    pub permissions: Option<serde_json::Value>,
+    pub busy: Option<i64>,
+    pub viewed: Option<i64>,
+    pub archived: Option<i64>,
+    pub subpath: Option<String>,
+    pub fork: Option<serde_json::Value>,
+    pub revert: Option<serde_json::Value>,
+}
+
+/// A permission request minted by the HTTP `session.permission.create` route.
+#[derive(Clone, Debug)]
+pub struct PermissionRequest {
+    pub id: String,
+    pub session_id: String,
+    pub action: String,
+    pub resources: Vec<String>,
+    pub save: Option<Vec<String>>,
+    pub metadata: Option<serde_json::Value>,
+    pub source: Option<serde_json::Value>,
+    pub message: Option<String>,
+    pub created: i64,
+}
+
+impl PermissionRequest {
+    pub fn to_wire(&self) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "id": self.id,
+            "sessionID": self.session_id,
+            "action": self.action,
+            "resources": self.resources,
+        });
+        if let Some(save) = &self.save {
+            value["save"] = serde_json::json!(save);
+        }
+        if let Some(metadata) = &self.metadata {
+            value["metadata"] = metadata.clone();
+        }
+        if let Some(source) = &self.source {
+            value["source"] = source.clone();
+        }
+        if let Some(message) = &self.message {
+            value["message"] = serde_json::json!(message);
+        }
+        value
+    }
+}
 
 pub struct Store {
     pub sessions: Vec<Session>,
@@ -26,7 +83,31 @@ pub struct Store {
     /// Sessions flagged for interruption (consumed by the running turn).
     pub interrupted: std::collections::HashSet<String>,
     /// Per-session model overrides set via /api/session/:id/model.
-    pub session_models: std::collections::BTreeMap<String, (String, String)>,
+    pub session_models: BTreeMap<String, (String, String)>,
+    /// Extra session fields from the TS `Session.Info` schema.
+    pub session_meta: BTreeMap<String, SessionMeta>,
+    /// Items waiting in the session inbox (created by `resume: false` prompts
+    /// and by messages sent while a turn is busy with `delivery: "queue"`).
+    pub inbox: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Requests minted by `POST /api/session/:sessionID/permission`.
+    pub permission_requests: BTreeMap<String, PermissionRequest>,
+    /// Saved permission approvals (`/api/permission/saved`).
+    pub saved_permissions: BTreeMap<String, serde_json::Value>,
+    /// Discovered git worktrees (`/api/worktree`), keyed by directory.
+    pub worktrees: Vec<serde_json::Value>,
+    /// Single-use pairing codes with an expiry in epoch seconds.
+    pub pairing: BTreeMap<String, i64>,
+    /// Session forms (`/api/session/:id/form`).
+    pub forms: BTreeMap<String, serde_json::Value>,
+    /// API-managed instruction entries (`/api/experimental/session/:id/instructions/entries`).
+    pub instructions: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    /// Session-scoped environment variables.
+    pub environments: BTreeMap<String, BTreeMap<String, String>>,
+    /// Sessions running in the background.
+    pub background: HashSet<String>,
+    /// Raw TS-shaped events published by server handlers (event types the core
+    /// `Event` enum does not carry).
+    pub events: tokio::sync::broadcast::Sender<serde_json::Value>,
 }
 
 impl Store {
@@ -67,8 +148,29 @@ impl Store {
             password: server_password(),
             active: std::collections::HashSet::new(),
             interrupted: std::collections::HashSet::new(),
-            session_models: std::collections::BTreeMap::new(),
+            session_models: BTreeMap::new(),
+            session_meta: BTreeMap::new(),
+            inbox: BTreeMap::new(),
+            permission_requests: BTreeMap::new(),
+            saved_permissions: BTreeMap::new(),
+            worktrees: Vec::new(),
+            pairing: BTreeMap::new(),
+            forms: BTreeMap::new(),
+            instructions: BTreeMap::new(),
+            environments: BTreeMap::new(),
+            background: HashSet::new(),
+            events: tokio::sync::broadcast::channel(256).0,
         }
+    }
+
+    /// Publish a TS-shaped event to HTTP SSE subscribers.
+    pub fn publish_event(&self, event_type: &str, data: serde_json::Value) {
+        let _ = self.events.send(serde_json::json!({
+            "id": opencode_util::uid("evt"),
+            "type": event_type,
+            "created": opencode_util::now_ms(),
+            "data": data,
+        }));
     }
 }
 

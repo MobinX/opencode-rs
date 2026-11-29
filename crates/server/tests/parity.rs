@@ -230,13 +230,19 @@ async fn event_stream_first_frame() {
     let server = server();
     let event = server.handle("GET", "/api/event", None).await;
     assert_eq!(event["data"]["type"], "server.connected");
+    // TS opens every stream with a uuid in `data.stream`.
+    let stream = event["data"]["data"]["stream"].as_str().expect("stream uuid");
+    assert_eq!(stream.len(), 36);
+    assert!(event["data"]["id"].as_str().unwrap().starts_with("evt_"));
 }
 
 #[tokio::test]
 async fn unknown_route_is_not_found() {
     let server = server();
-    let response = server.handle("GET", "/api/does-not-exist", None).await;
-    assert_eq!(response["error"], "NotFound");
+    let reply = server.route("GET", "/api/does-not-exist", None).await;
+    assert_eq!(reply.status, 404);
+    assert_eq!(reply.body.as_ref().unwrap()["_tag"], "UnknownError");
+    assert_eq!(reply.body.as_ref().unwrap()["message"], "Not Found");
 }
 
 #[tokio::test]
