@@ -62,6 +62,11 @@ jobs:
           CC_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-gcc
           CXX_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-g++
           AR_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-ar
+          # boring-sys's cmake driver resolves the cross compiler from these
+          # (the per-target uppercase variants above are not honored).
+          TARGET_CC: arm-linux-gnueabihf-gcc
+          TARGET_CXX: arm-linux-gnueabihf-g++
+          TARGET_AR: arm-linux-gnueabihf-ar
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Build (native)
