@@ -43,9 +43,8 @@ pub async fn handler(options: &Options, subcommand: Option<&str>, args: &[String
                 }
             }
         }
-        // `opencode project rename <name>` is routed here via the `project`
-        // alias on the session spec (no top-level project command exists in
-        // the Rust CLI dispatcher yet).
+        // `opencode session rename <name>` remains an alias for project rename;
+        // `opencode project rename <name>` is dispatched directly in main.rs.
         "rename" => {
             super::project::handler(options, Some("rename"), args).await?;
         }

@@ -86,8 +86,8 @@ pub fn Commands() -> Spec {
             Spec::make("plugin").describe("Manage plugins"),
             Spec::make("session")
                 .describe("Manage sessions")
-                // `opencode project ...` reaches the session handler, which
-                // routes its `rename` subcommand to project rename.
+                // `project` is dispatched to the project handler, which shares
+                // the session flags (`--server`, `--format`, ...).
                 .alias("project")
                 .flags(vec![
                     Flag::string("max-count", "Limit to N most recent sessions").with_alias("n"),

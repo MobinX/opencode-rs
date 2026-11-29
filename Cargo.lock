@@ -1115,6 +1115,7 @@ dependencies = [
 name = "opencode-protocol"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "opencode-fetch",
  "serde",
  "serde_json",
@@ -1149,6 +1150,7 @@ dependencies = [
  "opencode-core",
  "opencode-plugin",
  "opencode-plugin-abi",
+ "opencode-protocol",
  "opencode-ui",
  "opencode-util",
  "serde",

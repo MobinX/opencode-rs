@@ -9,6 +9,7 @@ pub mod event;
 pub mod history;
 pub mod mini;
 pub mod mini_shell;
+pub mod remote;
 pub mod sync;
 pub mod transcript;
 

@@ -89,24 +89,38 @@ pub async fn interactive(options: &Options) -> Result<()> {
         Config::load(&directory)
     };
 
-    // `--standalone` starts a private server for this TUI process instead of
-    // relying on the background service. The TUI keeps using its in-process
-    // session engine, but the HTTP surface is live for other clients.
-    if options.flags.get("standalone").map(String::as_str) == Some("true") {
+    let standalone = options.flags.get("standalone").map(String::as_str) == Some("true");
+    let requested = options.flags.get("server").cloned();
+    if standalone && requested.is_some() {
+        return Err(opencode_core::Error::Usage(
+            "--server and --standalone cannot be combined".to_owned(),
+        ));
+    }
+
+    // `--standalone` starts a private server for this TUI process; `--server`
+    // attaches to one elsewhere. Both modes use the typed protocol client for
+    // session, model and prompt operations instead of the in-process engine.
+    let mut auth = None;
+    let endpoint = if standalone {
         let server = Arc::new(opencode_server::Server::new(config.clone(), options.registry.clone()));
-        let (_address, listener) = server.bind(0).await?;
+        let password = server.store.lock().expect("store lock poisoned").password.clone();
+        auth = password.map(|password| ("opencode".to_owned(), password));
+        let (address, listener) = server.bind(0).await?;
         let task = server.clone();
         tokio::spawn(async move {
             let _ = task.listen_bound(listener).await;
         });
-    }
-    if let Some(url) = options.flags.get("server") {
-        if let Ok(client) = opencode_protocol::Client::new(url.clone()).config_get().await {
-            let _ = client;
-            let _ = std::env::set_var("OPENCODE_SERVER_URL", url);
-        } else {
-            eprintln!("warning: could not reach server at {url}; using local session engine");
+        Some(format!("http://{address}"))
+    } else {
+        if let Ok(password) = std::env::var("OPENCODE_SERVER_PASSWORD") {
+            if !password.is_empty() {
+                auth = Some(("opencode".to_owned(), password));
+            }
         }
+        requested
+    };
+    if let Some(endpoint) = endpoint {
+        return interactive_remote(options, &directory, &config, endpoint, auth).await;
     }
 
     // TS `default.ts`: `--continue` resumes the last session and `--session`
@@ -128,6 +142,84 @@ pub async fn interactive(options: &Options) -> Result<()> {
     let _ = session.persist(&database);
 
     let mut app = opencode_tui::App::new(session, config, options.registry.clone());
+    app.run(opencode_tui::TerminalSource).await?;
+    Ok(())
+}
+
+/// Server-backed TUI startup (TS `default.ts` resolves a server before `run`).
+async fn interactive_remote(
+    options: &Options,
+    directory: &Path,
+    config: &Config,
+    endpoint: String,
+    auth: Option<(String, String)>,
+) -> Result<()> {
+    use opencode_tui::remote::Remote;
+
+    fn usage(error: String) -> opencode_core::Error {
+        opencode_core::Error::Usage(error)
+    }
+
+    let remote = Remote::with_auth(endpoint, auth.clone());
+    if !remote.config_ok().await {
+        return Err(opencode_core::Error::Usage(format!(
+            "could not reach server at {}",
+            remote.endpoint
+        )));
+    }
+
+    let new_session = serde_json::json!({
+        "location": { "directory": directory.to_string_lossy() },
+        "agent": "build",
+        "model": config.model,
+    });
+    let info = if let Some(id) = options.flags.get("session").cloned() {
+        // TS: an unknown --session ID becomes the ID the first prompt creates.
+        match remote.get_session(&id).await {
+            Ok(info) => info,
+            Err(_) => {
+                let mut body = new_session.clone();
+                body["id"] = serde_json::Value::String(id);
+                remote.create_session(body).await.map_err(usage)?
+            }
+        }
+    } else if options.flags.contains_key("continue") {
+        let mut sessions: Vec<_> = remote
+            .list_sessions()
+            .await
+            .map_err(usage)?
+            .into_iter()
+            .filter(|session| {
+                session.parent_id.is_none() && session.location.directory == directory.to_string_lossy().as_ref()
+            })
+            .collect();
+        sessions.sort_by_key(|session| session.time.updated);
+        match sessions.pop() {
+            Some(info) => info,
+            None => remote.create_session(new_session).await.map_err(usage)?,
+        }
+    } else {
+        remote.create_session(new_session).await.map_err(usage)?
+    };
+
+    let mut session = Remote::session_from_info(info, config, options.auto);
+    if let Ok(messages) = remote.messages(&session.info.id).await {
+        session.messages = messages;
+    }
+    let mut app = opencode_tui::App::new_remote_with_auth(
+        session,
+        config.clone(),
+        options.registry.clone(),
+        remote.endpoint.clone(),
+        auth,
+    );
+    app.start_remote().await;
+    if let Some(prompt) = options.flags.get("prompt").cloned() {
+        if !prompt.trim().is_empty() {
+            app.input = prompt;
+            app.submit().await;
+        }
+    }
     app.run(opencode_tui::TerminalSource).await?;
     Ok(())
 }
