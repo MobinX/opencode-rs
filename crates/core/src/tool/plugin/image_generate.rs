@@ -15,7 +15,7 @@ impl Tool for ImageGenerate {
     async fn execute(&self, args: Value) -> Result<String, Error> {
         let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or_default();
         if let Ok(url) = std::env::var("OPENCODE_IMAGE_URL") {
-            let response = reqwest::Client::new()
+            let response = opencode_fetch::Client::new()
                 .post(&url)
                 .json(&json!({ "prompt": prompt }))
                 .send().await

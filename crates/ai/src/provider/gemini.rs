@@ -60,7 +60,7 @@ impl Provider for Gemini {
             "{}/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
             self.base_url, request.model, key
         );
-        let response = reqwest::Client::new()
+        let response = opencode_fetch::Client::new()
             .post(url)
             .json(&body)
             .send()

@@ -13,7 +13,7 @@ pub enum Error {
     #[error("RequestError: {status} {body}")]
     Request { status: u16, body: String },
     #[error("TransportError: {0}")]
-    Transport(#[from] reqwest::Error),
+    Transport(#[from] opencode_fetch::Error),
     #[error("JsonError: {0}")]
     Json(#[from] serde_json::Error),
 }

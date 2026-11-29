@@ -17,7 +17,7 @@ impl Tool for Figma {
             .ok_or_else(|| Error::ToolFailure("missing fileKey".to_owned()))?;
         let token = std::env::var("FIGMA_TOKEN")
             .map_err(|_| Error::ToolFailure("FIGMA_TOKEN not set".to_owned()))?;
-        let response = reqwest::Client::new()
+        let response = opencode_fetch::Client::new()
             .get(format!("https://api.figma.com/v1/files/{key}"))
             .header("X-Figma-Token", token)
             .send().await

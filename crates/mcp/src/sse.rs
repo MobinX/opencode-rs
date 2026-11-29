@@ -2,7 +2,7 @@
 
 use crate::protocol::{self, Response};
 use futures_util::StreamExt;
-use reqwest::Client;
+use opencode_fetch::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

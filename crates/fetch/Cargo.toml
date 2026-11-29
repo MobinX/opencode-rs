@@ -1,0 +1,15 @@
+[package]
+name = "opencode-fetch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boring = "4"
+tokio-boring = "4"
+tokio = { workspace = true }
+url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+thiserror = { workspace = true }

@@ -10,20 +10,20 @@ pub type ClientApi = Client;
 #[derive(Clone, Debug)]
 pub struct Client {
     pub base_url: String,
-    http: reqwest::Client,
+    http: opencode_fetch::Client,
 }
 
 impl Client {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
-            http: reqwest::Client::new(),
+            http: opencode_fetch::Client::new(),
         }
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
         let url = format!("{}{}", self.base_url, path);
-        let mut request = self.http.request(method.parse().unwrap_or(reqwest::Method::GET), url);
+        let mut request = self.http.request(method.parse().unwrap_or(opencode_fetch::Method::GET), url);
         if let Some(body) = body {
             request = request.json(&body);
         }

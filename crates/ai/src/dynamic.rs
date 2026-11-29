@@ -100,8 +100,8 @@ pub fn parse_response(value: &Value) -> Vec<ModelInfo> {
         .collect()
 }
 
-pub async fn fetch(endpoint: &str, key: &str) -> Result<Vec<ModelInfo>, reqwest::Error> {
-    let response = reqwest::Client::new()
+pub async fn fetch(endpoint: &str, key: &str) -> Result<Vec<ModelInfo>, opencode_fetch::Error> {
+    let response = opencode_fetch::Client::new()
         .get(endpoint)
         .bearer_auth(key)
         .send()

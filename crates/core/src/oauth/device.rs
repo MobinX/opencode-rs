@@ -118,7 +118,7 @@ impl Service {
         device_endpoint: &str,
         scope: Option<&str>,
     ) -> Result<DeviceCode, Error> {
-        let client = reqwest::Client::new();
+        let client = opencode_fetch::Client::new();
         let mut form = std::collections::BTreeMap::new();
         form.insert("client_id", client_id);
         if let Some(scope) = scope {
@@ -159,7 +159,7 @@ impl Service {
         client_id: &str,
         token_endpoint: &str,
     ) -> Result<Option<Token>, Error> {
-        let client = reqwest::Client::new();
+        let client = opencode_fetch::Client::new();
         let form = [
             ("client_id", client_id),
             ("device_code", device_code),
@@ -193,7 +193,7 @@ impl Service {
         token_endpoint: &str,
         refresh_token: &str,
     ) -> Result<Token, Error> {
-        let client = reqwest::Client::new();
+        let client = opencode_fetch::Client::new();
         let form = [
             ("client_id", client_id),
             ("grant_type", "refresh_token"),

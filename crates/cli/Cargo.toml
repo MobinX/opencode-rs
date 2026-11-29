@@ -23,7 +23,7 @@ opencode-acp.workspace = true
 opencode-importer.workspace = true
 serde_json.workspace = true
 regex.workspace = true
-reqwest.workspace = true
+opencode-fetch.workspace = true
 tokio.workspace = true
 url.workspace = true
 

@@ -10,7 +10,7 @@ opencode-plugin-abi.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 libloading.workspace = true
-reqwest.workspace = true
+opencode-fetch.workspace = true
 opencode-util.workspace = true
 walkdir.workspace = true
 

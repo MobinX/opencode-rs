@@ -57,7 +57,7 @@ impl Provider for Anthropic {
             }).collect::<Vec<_>>());
         }
 
-        let response = reqwest::Client::new()
+        let response = opencode_fetch::Client::new()
             .post(format!("{}/v1/messages", self.base_url))
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01")

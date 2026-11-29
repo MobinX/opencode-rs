@@ -6,7 +6,7 @@ use crate::model::Request;
 use async_trait::async_trait;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use opencode_fetch::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -134,7 +134,7 @@ impl Provider for Bedrock {
         if let Ok(token) = std::env::var("AWS_SESSION_TOKEN") {
             headers.insert("x-amz-security-token", HeaderValue::from_str(&token).map_err(|e| Error::Provider(e.to_string()))?);
         }
-        let response = reqwest::Client::new()
+        let response = opencode_fetch::Client::new()
             .post(format!("{scheme}://{host}{path}"))
             .headers(headers)
             .body(payload)
@@ -257,11 +257,11 @@ impl Bedrock {
         let authorization = sign(
             &self.region, &access_key, &secret_key, &host, &path, &timestamp, &date, &payload,
         );
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
-        headers.insert("x-amz-date", reqwest::header::HeaderValue::from_str(&timestamp).map_err(|e| Error::Provider(e.to_string()))?);
-        headers.insert("authorization", reqwest::header::HeaderValue::from_str(&authorization).map_err(|e| Error::Provider(e.to_string()))?);
-        let response = reqwest::Client::new()
+        let mut headers = opencode_fetch::header::HeaderMap::new();
+        headers.insert(opencode_fetch::header::CONTENT_TYPE, opencode_fetch::header::HeaderValue::from_static("application/json"));
+        headers.insert("x-amz-date", opencode_fetch::header::HeaderValue::from_str(&timestamp).map_err(|e| Error::Provider(e.to_string()))?);
+        headers.insert("authorization", opencode_fetch::header::HeaderValue::from_str(&authorization).map_err(|e| Error::Provider(e.to_string()))?);
+        let response = opencode_fetch::Client::new()
             .post(format!("{scheme}://{host}{path}"))
             .headers(headers)
             .body(payload)

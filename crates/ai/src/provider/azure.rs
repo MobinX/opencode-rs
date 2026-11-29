@@ -57,7 +57,7 @@ impl Provider for Azure {
             "{}/openai/deployments/{}/chat/completions?api-version={}",
             base.trim_end_matches('/'), request.model, self.api_version
         );
-        let response = reqwest::Client::new()
+        let response = opencode_fetch::Client::new()
             .post(url)
             .header("api-key", key)
             .json(&body)

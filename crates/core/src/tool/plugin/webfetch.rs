@@ -16,7 +16,7 @@ impl Tool for Webfetch {
     async fn execute(&self, args: Value) -> Result<String, Error> {
         let url = args.get("url").and_then(Value::as_str)
             .ok_or_else(|| Error::ToolFailure("missing url".to_owned()))?;
-        let response = reqwest::Client::new().get(url).send().await
+        let response = opencode_fetch::Client::new().get(url).send().await
             .map_err(|e| Error::ToolFailure(e.to_string()))?.error_for_status()
             .map_err(|e| Error::ToolFailure(e.to_string()))?;
         let html = response.text().await.map_err(|e| Error::ToolFailure(e.to_string()))?;

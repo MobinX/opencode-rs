@@ -19,7 +19,7 @@ impl Tool for Websearch {
             .unwrap_or_else(|_| "https://api.duckduckgo.com/?format=json".to_owned());
         let separator = if endpoint.contains('?') { "&" } else { "?" };
         let url = format!("{endpoint}{separator}q={}", urlencoding(query));
-        let response = reqwest::Client::new().get(url).send().await
+        let response = opencode_fetch::Client::new().get(url).send().await
             .map_err(|e| Error::ToolFailure(e.to_string()))?;
         let value: Value = response.json().await.map_err(|e| Error::ToolFailure(e.to_string()))?;
         let mut lines = Vec::new();

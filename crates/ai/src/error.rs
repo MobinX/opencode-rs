@@ -9,7 +9,7 @@ pub enum Error {
     #[error("ProviderError: {0}")]
     Provider(String),
     #[error("HttpError: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[from] opencode_fetch::Error),
     #[error("JsonError: {0}")]
     Json(#[from] serde_json::Error),
     #[error("StreamClosed")]

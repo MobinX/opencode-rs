@@ -72,7 +72,7 @@ pub async fn complete(
 }
 
 /// Walk an SSE response and hand each `data:` payload to `f`.
-pub(crate) async fn for_each_sse<F>(response: reqwest::Response, mut f: F) -> Result<(), Error>
+pub(crate) async fn for_each_sse<F>(response: opencode_fetch::Response, mut f: F) -> Result<(), Error>
 where
     F: FnMut(&str) -> Result<(), Error>,
 {

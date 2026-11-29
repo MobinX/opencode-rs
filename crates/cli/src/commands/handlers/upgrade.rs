@@ -3,7 +3,7 @@ use crate::run::Options;
 use opencode_core::Result;
 
 pub async fn handler(_options: &Options) -> Result<()> {
-    let client = reqwest::Client::new();
+    let client = opencode_fetch::Client::new();
     let response = client
         .get("https://api.github.com/repos/anomalyco/opencode/releases/latest")
         .header("User-Agent", "opencode-rust")

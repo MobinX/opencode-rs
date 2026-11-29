@@ -1,0 +1,47 @@
+use boring::ssl::{SslConnector, SslMethod, SslOptions};
+use std::env;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    // bunfetch <host> <port> <path> <method> [body-file] [header-file]
+    let host = &args[1];
+    let port: u16 = args[2].parse().unwrap();
+    let path = &args[3];
+    let method = &args[4];
+    let body = args.get(5).map(|f| std::fs::read(f).unwrap());
+    let extra_headers = args.get(6).map(|f| std::fs::read_to_string(f).unwrap());
+
+    let addr = format!("{}:{}", host, port);
+    let tcp = TcpStream::connect(&addr).unwrap();
+
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    // Match Bun 1.4.4 hello: BoringSSL defaults, ALPN http/1.1
+    builder.set_alpn_protos(b"\x08http/1.1").unwrap();
+    let cx = builder.build().configure().unwrap();
+
+    let mut tls = cx.connect(host, tcp).unwrap();
+    println!("TLS connected. version: {:?} cipher: {:?}", tls.ssl().version(), tls.ssl().current_cipher().map(|c| c.name()));
+
+    let mut req = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", method, path, host);
+    if let Some(h) = &extra_headers { req.push_str(h); }
+    if let Some(b) = &body {
+        req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    tls.write_all(req.as_bytes()).unwrap();
+    if let Some(b) = &body { tls.write_all(b).unwrap(); }
+
+    let mut resp = Vec::new();
+    let _ = tls.read_to_end(&mut resp);
+    // print status line + headers, and first part of body
+    let s = String::from_utf8_lossy(&resp);
+    let split = s.find("\r\n\r\n").map(|i| i + 4).unwrap_or(0);
+    println!("{}", &s[..split.min(s.len())]);
+    let rest = &resp[split..];
+    println!("--- body ({} bytes) ---", rest.len());
+    let show = &rest[..rest.len().min(400)];
+    print!("{}", String::from_utf8_lossy(show));
+    if rest.len() > 400 { println!("\n...[truncated]"); }
+}

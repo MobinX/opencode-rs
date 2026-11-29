@@ -84,7 +84,7 @@ impl Provider for OpenAI {
             })).collect::<Vec<_>>());
         }
 
-        let mut request = reqwest::Client::new()
+        let mut request = opencode_fetch::Client::new()
             .post(format!("{}/chat/completions", self.base_url()))
             .bearer_auth(key)
             .header("content-type", "application/json");
@@ -92,13 +92,13 @@ impl Provider for OpenAI {
             let session = std::env::var("OPENCODE_SESSION_ID")
                 .unwrap_or_else(|_| "ses_local".to_owned());
             request = request
-                .header("x-opencode-client", "opencode")
+                .header("x-opencode-client", "cli")
                 .header("x-opencode-session-id", &session)
                 .header("x-opencode-session", &session)
                 .header("x-session-affinity", &session)
-                .header("X-Session-Id", &session)
+                .header("x-session-id", &session)
                 .header("x-opencode-project", "prj_local")
-                .header("User-Agent", "opencode/2.4.1");
+                .header("User-Agent", "opencode/local/local/cli");
         }
         let response = request
             .json(&body)
