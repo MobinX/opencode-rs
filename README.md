@@ -8,6 +8,34 @@ Rust.
 
 See `PLAN.md` for the analysis and `STATUS.md` for what is implemented.
 
+## opencode.ai free models
+
+Free-tier models (`opencode/beam-free`, `opencode/hy4-flash-free`, `opencode/big-pickle`,
+and every other `opencode/*-free` model) work out of the box — no API key. The Rust client
+impersonates the real Bun-based TS opencode at the TLS layer (BoringSSL, Bun's ClientHello)
+and on the wire (exact headers, TS-shaped system prompt with the `<env>` block). The full
+implementation contract — TLS fingerprint settings, headers, body rules, session
+registration, verification steps — is documented in
+[AGENTS.md](AGENTS.md) ("Free-model access contract").
+
+> **Warning:** `crates/fetch/`, `crates/ai/src/provider/openai.rs`, and
+> `crates/core/src/session/context.rs` are load-bearing for free-model access. Changing
+> them breaks every free model with `HTTP 429`. See AGENTS.md before touching them.
+
+## Download
+
+Every push to `main` builds release binaries for Linux **x86-64**, **arm64** and
+**arm (32-bit)** and publishes them to the versioned GitHub release (tag `v0.1.0`,
+always pointing at the newest build):
+
+```sh
+# x86-64
+curl -LO https://github.com/MobinX/opencode-rs/releases/latest/download/opencode-x86_64-unknown-linux-gnu.tar.gz
+tar xzf opencode-x86_64-unknown-linux-gnu.tar.gz
+```
+
+Workflow: [.github/workflows/release.yml](.github/workflows/release.yml).
+
 ## Build and run
 
 ```sh

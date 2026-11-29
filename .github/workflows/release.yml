@@ -1,0 +1,122 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x86-64 — native runner
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-24.04
+            cross: false
+          # arm64 — native runner
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+            cross: false
+          # arm 32-bit (hard-float) — cross-compiled on the arm64 runner
+          - target: armv7-unknown-linux-gnueabihf
+            runs-on: ubuntu-24.04-arm
+            cross: true
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain (armv7)
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
+
+      - name: Install BoringSSL build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake perl
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (armv7 cross)
+        if: matrix.cross
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CC_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-gcc
+          CXX_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-g++
+          AR_ARMV7_UNKNOWN_LINUX_GNUEABIHF: arm-linux-gnueabihf-ar
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Build (native)
+        if: ${{ !matrix.cross }}
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          dir=opencode-${{ matrix.target }}
+          mkdir "$dir"
+          cp "target/${{ matrix.target }}/release/opencode" "$dir/"
+          tar czf "$dir.tar.gz" "$dir"
+          file "$dir/opencode" || true
+          sha256sum "$dir.tar.gz" > "$dir.tar.gz.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-${{ matrix.target }}
+          path: |
+            opencode-${{ matrix.target }}.tar.gz
+            opencode-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Replace release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # Idempotent: a push to main always moves the versioned release to
+          # the newest build and its binaries.
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" dist/* \
+            --title "opencode $TAG" \
+            --notes "Automated build of ${{ github.sha }}.
+
+          Targets: x86_64 (linux amd64), aarch64 (linux arm64), armv7 (linux arm 32-bit).
+
+          Includes opencode.ai free-tier access (Bun TLS fingerprint + free-provider wire parity)."
