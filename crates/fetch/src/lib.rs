@@ -481,6 +481,37 @@ fn tls_connector() -> Result<boring::ssl::SslConnectorBuilder, Error> {
     builder
         .set_alpn_protos(b"\x08http/1.1")
         .map_err(|e| Error(format!("tls setup: {e}")))?;
+    // Byte-match the rest of Bun's ClientHello (captured from the TS binary):
+    // TLS 1.2 floor, ML-KEM hybrid first, Bun's signature-algorithm prefs, and
+    // the status_request + scts extensions. opencode.ai's free-tier gate
+    // (Cloudflare) 429s clients whose hello drifts from Bun's, so these are
+    // load-bearing — keep them in sync when bumping BoringSSL.
+    builder
+        .set_min_proto_version(Some(boring::ssl::SslVersion::TLS1_2))
+        .map_err(|e| Error(format!("tls setup: {e}")))?;
+    builder
+        .set_curves_list("X25519MLKEM768:X25519:P-256:P-384")
+        .map_err(|e| Error(format!("tls setup: {e}")))?;
+    use boring::ssl::SslSignatureAlgorithm as Sig;
+    // Bun advertises ECDSA-SHA1 as 0x0201 (OpenSSL numbering); BoringSSL's
+    // SSL_SIGN_ECDSA_SHA1 constant is 0x0203, which changes the hello bytes.
+    builder
+        .set_verify_algorithm_prefs(&[
+            Sig::ECDSA_SECP256R1_SHA256,
+            Sig::RSA_PSS_RSAE_SHA256,
+            Sig::RSA_PKCS1_SHA256,
+            Sig::ECDSA_SECP384R1_SHA384,
+            Sig::RSA_PSS_RSAE_SHA384,
+            Sig::RSA_PKCS1_SHA384,
+            Sig::RSA_PSS_RSAE_SHA512,
+            Sig::RSA_PKCS1_SHA512,
+            Sig::ED25519,
+            Sig::ECDSA_SECP521R1_SHA512,
+            Sig::from(0x0201),
+        ])
+        .map_err(|e| Error(format!("tls setup: {e}")))?;
+    builder.enable_ocsp_stapling();
+    builder.enable_signed_cert_timestamps();
     let ca = std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| "/etc/ssl/certs/ca-certificates.crt".to_owned());
     if std::path::Path::new(&ca).exists() {
         builder

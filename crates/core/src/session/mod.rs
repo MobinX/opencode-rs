@@ -10,7 +10,6 @@ pub use session::Session;
 pub mod compaction;
 pub mod context;
 pub mod history;
-pub mod instructions;
 pub mod revert;
 pub mod subagent;
 pub mod runner;

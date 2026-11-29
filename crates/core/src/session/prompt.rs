@@ -303,11 +303,24 @@ fn build_request(
     model: String,
     provider_id: &str,
 ) -> Request {
-    let extra = super::context::Context::build(std::path::Path::new(session.info.directory()), config)
-        .system_text();
-    let system = format!(
-        "You are OpenCode, an AI coding assistant working in {}. Use the available tools to inspect and change files. Keep answers concise.{extra}",
-        session.info.directory()
+    let definitions = registry.definitions();
+    let tool_names: Vec<String> = definitions.iter().map(|(name, _, _)| name.clone()).collect();
+    // Model display name + output limit from the dynamic catalog (models.dev /
+    // /models cache); TS reads the same registry for `# Your Model` and sends
+    // the model's output limit as `max_completion_tokens`.
+    let model_info = opencode_ai::dynamic::load_cached().into_iter().find(|info| {
+        info.provider_id == provider_id && info.id == model
+    });
+    let (model_name, output_limit) = match &model_info {
+        Some(info) => (info.name.clone(), info.output),
+        None => (model.clone(), 0),
+    };
+    let system = super::context::build(
+        std::path::Path::new(session.info.directory()),
+        &provider_id,
+        &model,
+        &model_name,
+        &tool_names,
     );
     let mut messages = Vec::new();
     for message in &session.messages {
@@ -387,8 +400,7 @@ fn build_request(
             }
         }
     }
-    let tools = registry
-        .definitions()
+    let tools = definitions
         .into_iter()
         .map(|(name, description, input)| ToolDefinition {
             name,
@@ -401,7 +413,11 @@ fn build_request(
         system,
         messages,
         tools,
-        max_tokens: 4096,
+        max_tokens: if output_limit > 0 && output_limit <= u32::MAX as u64 {
+            output_limit as u32
+        } else {
+            4096
+        },
         session_id: session.info.id.clone(),
         project_id: session.info.project_id.clone(),
         base_url: config.provider_base_url.get(provider_id).cloned().unwrap_or_default(),

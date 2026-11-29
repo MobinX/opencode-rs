@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-boring = "4"
+boring = { version = "4", features = ["pq-experimental"] }
 tokio-boring = "4"
 tokio = { workspace = true }
 url = { workspace = true }

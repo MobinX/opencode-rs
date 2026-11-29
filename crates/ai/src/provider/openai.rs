@@ -64,23 +64,25 @@ impl Provider for OpenAI {
             messages.push(json!({ "role": "system", "content": request.system }));
         }
         for message in &request.messages {
-            messages.push(json!({ "role": message.role, "content": message.content }));
+            let mut wire = json!({ "role": message.role, "content": message.content });
+            // Tool-call turns and their `role:"tool"` results must carry the
+            // call ids; dropping them makes the API reject the request (400).
+            if let Some(tool_calls) = &message.tool_calls {
+                wire["tool_calls"] = json!(tool_calls);
+            }
+            if let Some(tool_call_id) = &message.tool_call_id {
+                wire["tool_call_id"] = json!(tool_call_id);
+            }
+            messages.push(wire);
         }
         let mut body = json!({
             "model": request.model,
             "messages": messages,
-            "max_tokens": request.max_tokens,
             "stream": true,
+            "stream_options": { "include_usage": true },
         });
-        if self.id == "opencode" {
-            let session = if request.session_id.is_empty() {
-                std::env::var("OPENCODE_SESSION_ID").unwrap_or_default()
-            } else {
-                request.session_id.clone()
-            };
-            if !session.is_empty() {
-                body["promptCacheKey"] = json!(session);
-            }
+        if request.max_tokens > 0 {
+            body["max_completion_tokens"] = json!(request.max_tokens);
         }
         let oc_session = if self.id == "opencode" {
             if request.session_id.is_empty() {
@@ -121,14 +123,18 @@ impl Provider for OpenAI {
             let project = &oc_project;
             if !session.is_empty() {
                 request = request
-                    .header("x-opencode-session", &session)
-                    .header("x-session-affinity", &session);
+                    .header("x-opencode-session", session)
+                    .header("x-opencode-session-id", session)
+                    .header("x-session-affinity", session)
+                    .header("x-session-id", session);
             }
             if !project.is_empty() {
                 request = request.header("x-opencode-project", project);
             }
-            request =
-                request.header("User-Agent", "opencode/latest/2.2.0/cli");
+            request = request
+                .header("x-opencode-client", "cli")
+                .header("accept", "*/*")
+                .header("User-Agent", "opencode/latest/2.2.0/cli");
         }
         let response = request
             .json(&body)
@@ -137,7 +143,11 @@ impl Provider for OpenAI {
         let response = response.error_for_status()?;
 
         let mut calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
-        for_each_sse(response, |data: &str| {
+        // TS errors with "OpenAI Chat stream ended without finish_reason" and
+        // retries when the SSE stream closes without a terminal chunk; mirror
+        // that so silent empty streams don't produce empty assistant messages.
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let for_each_result = for_each_sse(response, |data: &str| {
             let value: Value = serde_json::from_str(data)?;
             let choice = value.get("choices").and_then(|v| v.get(0));
             let Some(choice) = choice else { return Ok(()) };
@@ -160,11 +170,19 @@ impl Provider for OpenAI {
                     if let Some(args) = call.get("function").and_then(|f| json_string(f, "arguments")) {
                         entry.2.push_str(&args);
                     }
-                    let (id, name, arguments) = entry.clone();
-                    let _ = tx.try_send(Event::ToolCall { id, name, arguments });
                 }
             }
             if choice.get("finish_reason").and_then(Value::as_str).is_some() {
+                // Flush complete tool calls before Finish — the consumer breaks
+                // on Finish, so calls emitted after it would be dropped.
+                for (_, (id, name, arguments)) in &calls {
+                    let _ = tx.try_send(Event::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    });
+                }
+                finished.store(true, std::sync::atomic::Ordering::Relaxed);
                 let _ = tx.try_send(Event::Finish {
                     reason: choice
                         .get("finish_reason")
@@ -175,6 +193,13 @@ impl Provider for OpenAI {
             }
             Ok(())
         })
-        .await
+        .await;
+        if for_each_result.is_err() {
+            return for_each_result.map(|_| ());
+        }
+        if !finished.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Provider("OpenAI Chat stream ended without finish_reason".to_owned()));
+        }
+        Ok(())
     }
 }
