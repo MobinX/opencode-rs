@@ -20,7 +20,10 @@ async fn status_and_metadata_routes() {
     assert!(status["data"]["version"].is_string());
 
     let config = server.handle("GET", "/api/config", None).await;
-    assert!(config["data"]["model"].is_string());
+    // TS returns an array of Config.Entry documents, lowest priority first.
+    assert!(config["data"].is_array());
+    assert_eq!(config["data"][0]["type"], "directory");
+    assert!(config["data"][1]["info"]["model"].is_string());
 
     let agents = server.handle("GET", "/api/agent", None).await;
     assert_eq!(agents["data"][0]["name"], "build");
@@ -173,7 +176,7 @@ async fn config_patch_and_permission_set() {
         )
         .await;
     let config = server.handle("GET", "/api/config", None).await;
-    assert_eq!(config["data"]["model"], "mock/mock");
+    assert_eq!(config["data"][1]["info"]["model"], "mock/mock");
 
     server
         .handle(

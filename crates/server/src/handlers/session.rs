@@ -165,7 +165,7 @@ pub fn active(store: &Shared) -> Value {
         store
             .active
             .iter()
-            .map(|id| (id.clone(), json!({ "startedAt": true })))
+            .map(|id| (id.clone(), json!({ "type": "running" })))
             .collect(),
     )
 }

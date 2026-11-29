@@ -11,7 +11,7 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 | # | Sev | Mismatch | TS | Rust | Status |
 |---|---|---|---|---|---|
 | S01 | crit | Typed error envelope/status (`_tag`, 409/503/422) replaced by `{"error":...}` 400/404/500 | `protocol/src/errors.ts` | `server/src/wire.rs:137` | OPEN |
-| S02 | crit | `config.get` returns object, TS returns array of config entries | `protocol/groups/config.ts:17` | `handlers/config.rs:5` | OPEN |
+| S02 | crit | `config.get` returns object, TS returns array of config entries | `protocol/groups/config.ts:17` | `handlers/config.rs:5` | FIXED (B5) |
 | S03 | crit | `session.prompt` ignores `id`, `files`, `agents`, `skills`, `metadata`, `resume`, `delivery`; no 409 | `groups/session.ts:382` | `handlers/message.rs:64` | OPEN |
 | S04 | crit | `session.create` ignores `id`, `agent`, `model`, `metadata`, `permissions`; `parentId` vs `parentID`; cwd default | `groups/session.ts:194` | `handlers/session.rs:33` | OPEN |
 | S05 | crit | No `POST /api/session/:sessionID/permission` (ask) route | `groups/permission.ts:92` | `server/src/api.rs:353` | OPEN |
@@ -21,14 +21,14 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 | S09 | high | `session.list` filters/pagination ignored; cursor encoding differs | `groups/session.ts:115` | `handlers/session.rs:10`, `wire.rs:21` | OPEN |
 | S10 | high | SSE first frame `data:{}` not `{"stream":uuid}`; ~20 event types missing | `schema/event-manifest.ts:45` | `core/src/event.rs:10` | OPEN |
 | S11 | high | `session.messages` filter/limit/400/cursor mismatch | `groups/message.ts:23` | `handlers/message.rs:8` | OPEN |
-| S12 | high | `session.interrupt` shape `{"data":{}}` not `{"interrupted":bool}`, ignores resume | `groups/session.ts:753` | `api.rs:601` | OPEN |
-| S13 | high | `session.active` returns `{startedAt:true}` not `{type:"running"}` | `groups/session.ts:44` | `handlers/session.rs:161` | OPEN |
+| S12 | high | `session.interrupt` shape `{"data":{}}` not `{"interrupted":bool}`, ignores resume | `groups/session.ts:753` | `api.rs:601` | PARTIAL (B5: unwrapped interrupted:true; resume flag still ignored) |
+| S13 | high | `session.active` returns `{startedAt:true}` not `{type:"running"}` | `groups/session.ts:44` | `handlers/session.rs:161` | FIXED (B5) |
 | S14 | high | Tool `todo` vs `todowrite` input/output shape | `tool/plugin/todo.ts:12` | `tool/plugin/todo.rs:12` | FIXED (B3) |
 | S15 | high | Tool `question` input/output shape (forms) | `tool/plugin/question.ts:23` | `tool/plugin/question.rs:13` | PARTIAL (B3: shapes match; native form UI still absent) |
 | S16 | high | Tool `edit` requires `filePath`, TS uses `path` | `tool/plugin/edit.ts:21` | `tool/plugin/edit.rs:13` | FIXED (B3) |
 | S17 | high | Tool `shell` drops `background`, string output vs structured | `tool/plugin/shell.ts:62` | `tool/plugin/shell.rs:38` | PARTIAL (B3: background + structured output; completion notification still absent) |
 | S18 | med | `session.remove` does not delete children, no 404 | `groups/session.ts:289` | `handlers/session.rs:109` | OPEN |
-| S19 | med | `config.update` wrong path (`/api/config` vs `/api/experimental/config`) | `groups/config.ts:51` | `api.rs:330` | OPEN |
+| S19 | med | `config.update` wrong path (`/api/config` vs `/api/experimental/config`) | `groups/config.ts:51` | `api.rs:330` | FIXED (B5: both paths accepted, config.shells added) |
 | S20 | med | Missing provider/model/agent/project/pair endpoints | protocol groups | `api.rs:316+` | OPEN |
 | S21 | med | Usage endpoint path/shape (`/api/experimental/usage/limits`) | `groups/usage.ts:12` | `handlers/usage.rs:7` | OPEN |
 | S22 | med | `session.revert` vs stage/clear/commit | `groups/session.ts:544` | `api.rs:589` | OPEN |
@@ -37,7 +37,7 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 | S25 | med | Saved-permission CRUD routes absent | `groups/permission.ts:44` | `api.rs:353` | OPEN |
 | S26 | med | Worktree refresh no-op | `worktree.ts:64` | `api.rs:431` | OPEN |
 | S27 | med | Worktree error 500 vs 400 typed with `forceRequired` | `worktree.ts:9` | `api.rs:409` | OPEN |
-| S28 | med | Query params: `+` not decoded as space; path params not percent-decoded | `handlers/message.ts:22` | `api.rs:289` | OPEN |
+| S28 | med | Query params: `+` not decoded as space; path params not percent-decoded | `handlers/message.ts:22` | `api.rs:289` | PARTIAL (B5: `+` decoded; path params still escaped) |
 | S29 | low | Delivery `"queued"` vs TS `"steer"|"queue"` | `session-inbox.ts:11` | `handlers/message.rs:93` | OPEN |
 | S30 | low | Extra Rust-only `/api/session/:id/message` alias | — | `api.rs:620` | OPEN |
 | S31 | low | Session time/worktree fields (`busy`/`viewed`/`archived`, `canonical`) | `schema/session.ts:32` | `groups/session.rs:22` | OPEN |

@@ -291,6 +291,12 @@ fn percent_decode(value: &str) -> String {
     let mut out = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
+        // TS URLSearchParams decodes `+` as a space.
+        if bytes[index] == b'+' {
+            out.push(b' ');
+            index += 1;
+            continue;
+        }
         if bytes[index] == b'%' && index + 2 < bytes.len() {
             if let Ok(byte) = u8::from_str_radix(&value[index + 1..index + 3], 16) {
                 out.push(byte);
@@ -327,6 +333,11 @@ async fn handle_request(
         ("GET", ["api", "status"]) => wire::data(handlers::server::status(store)),
         ("GET", ["api", "event"]) => wire::data(handlers::event::connected()),
         ("GET", ["api", "config"]) => wire::data(handlers::config::get(store)),
+        ("GET", ["api", "config", "shell"]) => wire::data(handlers::config::shells()),
+        ("PATCH", ["api", "experimental", "config"]) => {
+            handlers::config::set(store, body.as_ref().unwrap_or(&Value::Null));
+            wire::empty()
+        }
         ("PATCH", ["api", "config"]) | ("POST", ["api", "config"]) => {
             handlers::config::set(store, body.as_ref().unwrap_or(&Value::Null));
             wire::empty()
@@ -600,7 +611,8 @@ async fn handle_request(
         }
         ("POST", ["api", "session", id, "interrupt"]) => {
             handlers::session::interrupt(store, id);
-            wire::data(json!({}))
+            // TS returns this unwrapped, not inside `{ data: ... }`.
+            wire::raw(json!({ "interrupted": true }))
         }
         ("GET", ["api", "session", id, "message"]) => {
             match handlers::message::list_paged(store, id, params) {

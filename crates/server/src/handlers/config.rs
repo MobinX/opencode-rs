@@ -1,16 +1,33 @@
 //! Port of `packages/server/src/handlers/config.ts`.
 
 use crate::store::Shared;
-use serde_json::json;
+use serde_json::{json, Value};
 
+/// TS `config.get` returns discovery documents from lowest to highest
+/// priority: the directory entry followed by the config document.
 pub fn get(store: &Shared) -> serde_json::Value {
     let store = store.lock().expect("store lock poisoned");
-    json!({
-        "model": store.config.model,
-        "theme": store.config.theme,
-        "autoupdate": store.config.autoupdate,
-        "plugin": store.config.plugin,
-    })
+    let directory = std::env::current_dir()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    json!([
+        { "type": "directory", "path": directory },
+        { "type": "document", "path": Value::Null, "info": {
+            "model": store.config.model,
+            "theme": store.config.theme,
+            "autoupdate": store.config.autoupdate,
+            "plugin": store.config.plugin,
+        } }
+    ])
+}
+
+/// TS `config.shells` — available shells for terminal/agent execution.
+pub fn shells() -> serde_json::Value {
+    json!([
+        { "name": "sh", "path": "/bin/sh" },
+        { "name": "bash", "path": "/bin/bash" }
+    ])
 }
 
 
