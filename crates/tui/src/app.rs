@@ -5,6 +5,7 @@ use crate::catalog::{self, ModelPreference};
 use crate::event::{key_name, Event, EventSource};
 use crate::history::PromptHistory;
 use crate::mini::Mini;
+use crate::remote::{event_payload, Remote};
 use crate::transcript;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -45,6 +46,8 @@ type PromptOutcome = (
     Session,
 );
 
+type RemotePromptOutcome = std::result::Result<(), String>;
+
 const PROVIDERS: &[&str] = &["anthropic", "openai", "gemini", "openrouter", "groq", "bedrock"];
 const AGENTS: &[&str] = &["build", "plan", "general"];
 
@@ -71,6 +74,10 @@ pub struct App {
     pub pending_permission: Option<String>,
     pub toasts: Vec<String>,
     pub prompt_rx: Option<tokio::sync::oneshot::Receiver<PromptOutcome>>,
+    /// When set, all session/model/prompt operations go through the server.
+    pub remote: Option<Remote>,
+    remote_rx: Option<tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>>,
+    remote_prompt_rx: Option<tokio::sync::oneshot::Receiver<RemotePromptOutcome>>,
     /// Model preferences (recents/favorites/variants) from `model-preference.json`.
     pub preference: ModelPreference,
     /// Model and agent selected per session, mirroring TS `session.model` / agent.
@@ -139,6 +146,9 @@ impl App {
             pending_permission: None,
             toasts: Vec::new(),
             prompt_rx: None,
+            remote: None,
+            remote_rx: None,
+            remote_prompt_rx: None,
             preference,
             session_models: BTreeMap::new(),
             session_agents: BTreeMap::new(),
@@ -163,6 +173,69 @@ impl App {
         };
         app.reload_keybindings();
         app
+    }
+
+    /// Build the TUI in server-backed mode: prompts, models and sessions are
+    /// resolved over HTTP instead of through the in-process engine.
+    pub fn new_remote(
+        session: Session,
+        config: Config,
+        registry: Registry,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        Self::new_remote_with_auth(session, config, registry, endpoint, None)
+    }
+
+    /// Same as `new_remote`, with Basic credentials for a private server.
+    pub fn new_remote_with_auth(
+        session: Session,
+        config: Config,
+        registry: Registry,
+        endpoint: impl Into<String>,
+        auth: Option<(String, String)>,
+    ) -> Self {
+        let endpoint = endpoint.into();
+        let status = format!("connected to {endpoint}");
+        let mut app = Self::new(session, config, registry);
+        app.remote = Some(Remote::with_auth(endpoint, auth));
+        app.status = status;
+        app
+    }
+
+    /// Subscribe to the server's SSE feed and forward TS events into the same
+    /// renderer used by the local bus.
+    pub async fn start_remote(&mut self) {
+        let Some(remote) = self.remote.clone() else {
+            return;
+        };
+        if self.remote_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.remote_rx = Some(rx);
+        match remote.event_stream().await {
+            Ok(mut stream) => {
+                tokio::spawn(async move {
+                    while let Some(event) = stream.next().await {
+                        match event {
+                            Ok(frame) => {
+                                if tx.send(frame).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = tx.send(serde_json::json!({
+                                    "type": "session.error",
+                                    "data": { "error": { "message": error.to_string() } },
+                                }));
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+            Err(error) => self.push_toast(format!("server event stream: {error}")),
+        }
     }
 
     fn has_credentials() -> bool {
@@ -431,6 +504,17 @@ impl App {
         self.stream_chunks = 0;
         self.tool_rows.clear();
 
+        if let Some(remote) = self.remote.clone() {
+            let id = self.session.info.id.clone();
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let result = remote.prompt(&id, &prompt).await;
+                let _ = sender.send(result);
+            });
+            self.remote_prompt_rx = Some(receiver);
+            return;
+        }
+
         let mut session = self.session.clone();
         let config = self.config_with_active_model();
         let registry = self.registry.clone();
@@ -455,7 +539,7 @@ impl App {
                 self.status = "ready".to_owned();
             }
             Command::Exit => self.quit = true,
-            Command::Sessions => self.open_sessions(),
+            Command::Sessions => self.open_sessions().await,
             Command::Models => self.open_models(),
             Command::Mcp => {
                 self.mode = Mode::Mcp;
@@ -466,7 +550,26 @@ impl App {
                 let config = self.config.clone();
                 let auto = self.session.permission.auto;
                 let directory = std::path::PathBuf::from(&self.session.info.location.directory);
-                self.session = Session::create_with(&directory, &config, auto);
+                if let Some(remote) = self.remote.clone() {
+                    let body = serde_json::json!({
+                        "location": { "directory": directory.to_string_lossy() },
+                        "agent": self.active_agent(),
+                        "model": self.active_model(),
+                    });
+                    match remote.create_session(body).await {
+                        Ok(info) => {
+                            self.session = Remote::session_from_info(info, &config, auto);
+                            self.session_models.clear();
+                            self.session_agents.clear();
+                        }
+                        Err(error) => {
+                            self.push_toast(format!("new session failed: {error}"));
+                            return;
+                        }
+                    }
+                } else {
+                    self.session = Session::create_with(&directory, &config, auto);
+                }
                 self.resubscribe();
                 self.tabs.retain(|id| id != &self.session.info.id);
                 self.tabs.insert(0, self.session.info.id.clone());
@@ -478,10 +581,23 @@ impl App {
                 self.mode = Mode::Normal;
             }
             Command::Rename(name) if !name.is_empty() => {
-                self.session.update_title(name);
-                self.persist_session();
-                self.output.push(format!("session renamed: {}", self.session.info.title));
-                self.status = "ready".to_owned();
+                if let Some(remote) = self.remote.clone() {
+                    let id = self.session.info.id.clone();
+                    match remote.rename(&id, &name).await {
+                        Ok(()) => {
+                            self.session.info.title = name.clone();
+                            self.session.info.title_fixed = Some(true);
+                            self.output.push(format!("session renamed: {name}"));
+                            self.status = "ready".to_owned();
+                        }
+                        Err(error) => self.push_toast(format!("rename failed: {error}")),
+                    }
+                } else {
+                    self.session.update_title(name);
+                    self.persist_session();
+                    self.output.push(format!("session renamed: {}", self.session.info.title));
+                    self.status = "ready".to_owned();
+                }
             }
             Command::Rename(_) => self.status = "usage: /rename <name>".to_owned(),
             Command::Open => {
@@ -581,6 +697,20 @@ impl App {
                 self.search_query.clear();
             }
             Command::Fork => {
+                if let Some(remote) = self.remote.clone() {
+                    let id = self.session.info.id.clone();
+                    let auto = self.session.permission.auto;
+                    let config = self.config.clone();
+                    match remote.fork(&id).await {
+                        Ok(info) => {
+                            self.session = Remote::session_from_info(info, &config, auto);
+                            self.resubscribe();
+                            self.push_toast(format!("forked session: {}", self.session.info.id));
+                        }
+                        Err(error) => self.push_toast(format!("fork failed: {error}")),
+                    }
+                    return;
+                }
                 let source = self.session.clone();
                 let directory = std::path::PathBuf::from(&source.info.location.directory);
                 let mut forked = Session::create_with(&directory, &self.config, source.permission.auto);
@@ -640,9 +770,24 @@ impl App {
         self.scroll = self.output.len().saturating_sub(self.height.saturating_sub(4));
     }
 
-    fn open_sessions(&mut self) {
+    async fn open_sessions(&mut self) {
         let config = self.config.clone();
         let auto = self.session.permission.auto;
+        if let Some(remote) = self.remote.clone() {
+            match remote.list_sessions().await {
+                Ok(infos) => {
+                    self.sessions = infos
+                        .into_iter()
+                        .map(|info| Remote::session_from_info(info, &config, auto))
+                        .collect();
+                }
+                Err(error) => self.push_toast(format!("session list failed: {error}")),
+            }
+            self.mode = Mode::Sessions;
+            self.selection = 0;
+            self.status = "ready".to_owned();
+            return;
+        }
         if let Ok(database) = opencode_core::database::Database::open(
             &opencode_core::database::Database::default_path(),
         ) {
@@ -684,9 +829,22 @@ impl App {
         self.status = format!("switched to {id}");
     }
 
-    fn restore_tab(&mut self, id: &str) {
+    async fn restore_tab(&mut self, id: &str) {
         let config = self.config.clone();
         let auto = self.session.permission.auto;
+        if let Some(remote) = self.remote.clone() {
+            match remote.get_session(id).await {
+                Ok(info) => {
+                    let mut session = Remote::session_from_info(info, &config, auto);
+                    if let Ok(messages) = remote.messages(id).await {
+                        session.messages = messages;
+                    }
+                    self.switch_session(session);
+                }
+                Err(error) => self.push_toast(format!("session {id}: {error}")),
+            }
+            return;
+        }
         if let Ok(database) = opencode_core::database::Database::open(
             &opencode_core::database::Database::default_path(),
         ) {
@@ -696,7 +854,7 @@ impl App {
         }
     }
 
-    fn select_tab(&mut self, delta: isize) {
+    async fn select_tab(&mut self, delta: isize) {
         if self.tabs.len() < 2 {
             self.push_toast("no other open sessions");
             return;
@@ -708,11 +866,16 @@ impl App {
             .unwrap_or(0) as isize;
         let next = (current + delta).rem_euclid(self.tabs.len() as isize) as usize;
         let id = self.tabs[next].clone();
-        self.restore_tab(&id);
+        self.restore_tab(&id).await;
     }
 
-    fn delete_session(&mut self, id: &str) {
-        if let Ok(database) = opencode_core::database::Database::open(
+    async fn delete_session(&mut self, id: &str) {
+        if let Some(remote) = self.remote.clone() {
+            if let Err(error) = remote.delete(id).await {
+                self.push_toast(format!("delete failed: {error}"));
+                return;
+            }
+        } else if let Ok(database) = opencode_core::database::Database::open(
             &opencode_core::database::Database::default_path(),
         ) {
             let _ = database.delete_session(id);
@@ -724,14 +887,19 @@ impl App {
         if self.session.info.id == id {
             let next = self.tabs.first().cloned();
             match next {
-                Some(next) => self.restore_tab(&next),
+                Some(next) => self.restore_tab(&next).await,
                 None => {
-                    let directory = std::path::PathBuf::from(&self.session.info.location.directory);
-                    self.session = Session::create_with(&directory, &self.config, self.session.permission.auto);
-                    self.resubscribe();
-                    self.tabs = vec![self.session.info.id.clone()];
-                    self.rebuild_transcript();
-                    self.mode = Mode::Normal;
+                    if self.remote.is_some() {
+                        self.execute_command(crate::commands::Command::New).await;
+                        self.tabs = vec![self.session.info.id.clone()];
+                    } else {
+                        let directory = std::path::PathBuf::from(&self.session.info.location.directory);
+                        self.session = Session::create_with(&directory, &self.config, self.session.permission.auto);
+                        self.resubscribe();
+                        self.tabs = vec![self.session.info.id.clone()];
+                        self.rebuild_transcript();
+                        self.mode = Mode::Normal;
+                    }
                 }
             }
         }
@@ -794,6 +962,64 @@ impl App {
         }
     }
 
+    /// Drain server events and the completion of a remote prompt.
+    async fn poll_remote(&mut self) {
+        let mut frames = Vec::new();
+        if let Some(rx) = &mut self.remote_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(frame) => frames.push(frame),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        self.remote_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+        for frame in frames {
+            if let Some(payload) = event_payload(&frame) {
+                self.apply_bus_event(payload);
+            }
+        }
+
+        let outcome = match &mut self.remote_prompt_rx {
+            Some(receiver) => match receiver.try_recv() {
+                Ok(outcome) => Some(outcome),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => None,
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    self.remote_prompt_rx = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(result) = outcome {
+            self.remote_prompt_rx = None;
+            self.busy = false;
+            self.stream_row = None;
+            let remote = self.remote.clone();
+            let id = self.session.info.id.clone();
+            match result {
+                Ok(()) => {
+                    // Without SSE deltas, load the completed transcript so the
+                    // answer still appears in the terminal.
+                    if self.stream_chunks == 0 {
+                        if let Some(remote) = remote {
+                            if let Ok(messages) = remote.messages(&id).await {
+                                self.session.messages = messages;
+                                self.rebuild_transcript();
+                            }
+                        }
+                    }
+                    self.status = "ready".to_owned();
+                }
+                Err(error) => self.push_toast(format!("error: {error}")),
+            }
+            self.scroll = self.output.len().saturating_sub(self.height.saturating_sub(4));
+        }
+    }
+
     async fn poll_prompt(&mut self) {
         let outcome = match &mut self.prompt_rx {
             Some(receiver) => match receiver.try_recv() {
@@ -838,7 +1064,7 @@ impl App {
             data.get(name).and_then(|value| value.as_str()).unwrap_or("").to_owned()
         };
         match payload.r#type {
-            CoreEvent::SessionPermissions => {
+            CoreEvent::SessionPermissions | CoreEvent::PermissionAsked => {
                 if let Some(id) = data.get("id").and_then(|value| value.as_str()) {
                     self.pending_permission = Some(id.to_owned());
                 }
@@ -937,6 +1163,13 @@ impl App {
                     .to_owned();
                 self.push_toast(message);
             }
+            CoreEvent::PermissionReplied => {
+                self.pending_permission = None;
+                self.permission_details.clear();
+                if self.mode == Mode::Permission {
+                    self.mode = Mode::Normal;
+                }
+            }
             CoreEvent::SessionExecutionSucceeded => self.status = "ready".to_owned(),
             CoreEvent::SessionExecutionStarted => self.status = "thinking".to_owned(),
             CoreEvent::SessionRenamed => {
@@ -976,6 +1209,7 @@ impl App {
     pub async fn handle_event(&mut self, event: Event) {
         self.drain_events();
         if matches!(event, Event::Tick) {
+            self.poll_remote().await;
             self.poll_prompt().await;
             self.poll_auth();
             self.drain_events();
@@ -1028,14 +1262,14 @@ impl App {
             }
             Event::Char(ch) => {
                 if self.mode == Mode::Permission {
-                    self.handle_permission_char(ch);
+                    self.handle_permission_char(ch).await;
                 } else if self.mode == Mode::Worktree && self.input.is_empty() && (ch == 'm' || ch == 'M') {
                     self.move_session_to_worktree(self.selection);
                 } else if self.mode == Mode::ConfirmDelete {
                     if ch == 'y' || ch == 'Y' {
                         let id = self.confirm_delete.take().unwrap_or_default();
                         self.mode = Mode::Normal;
-                        self.delete_session(&id);
+                        self.delete_session(&id).await;
                     } else if ch == 'n' || ch == 'N' || ch == '\u{1b}' {
                         self.confirm_delete = None;
                         self.mode = Mode::Sessions;
@@ -1051,7 +1285,7 @@ impl App {
         }
     }
 
-    fn handle_permission_char(&mut self, ch: char) {
+    async fn handle_permission_char(&mut self, ch: char) {
         use opencode_core::permission::Reply;
         let session_id = self.session.info.id.clone();
         let Some(id) = self.pending_permission.clone() else {
@@ -1068,7 +1302,16 @@ impl App {
                 return;
             }
         };
-        let accepted = self.session.permission.respond_request(&session_id, &id, reply);
+        let decision = match reply {
+            Reply::Once => "once",
+            Reply::Always => "always",
+            Reply::Reject => "reject",
+        };
+        let accepted = if let Some(remote) = self.remote.clone() {
+            remote.reply_permission(&session_id, &id, decision).await.is_ok()
+        } else {
+            self.session.permission.respond_request(&session_id, &id, reply)
+        };
         self.pending_permission = None;
         self.permission_details.clear();
         self.mode = Mode::Normal;
@@ -1094,7 +1337,12 @@ impl App {
             Action::Close | Action::Tab | Action::MouseClick => {
                 if self.mode == Mode::Permission {
                     if let Some(id) = self.pending_permission.take() {
-                        self.session.permission.respond(&id, false);
+                        if let Some(remote) = self.remote.clone() {
+                            let session_id = self.session.info.id.clone();
+                            let _ = remote.reply_permission(&session_id, &id, "reject").await;
+                        } else {
+                            self.session.permission.respond(&id, false);
+                        }
                     }
                 }
                 if self.mode == Mode::ConfirmDelete {
@@ -1111,7 +1359,14 @@ impl App {
             }
             Action::Interrupt => {
                 if self.busy {
+                    if let Some(remote) = self.remote.clone() {
+                        let id = self.session.info.id.clone();
+                        if let Err(error) = remote.interrupt(&id).await {
+                            self.push_toast(format!("interrupt failed: {error}"));
+                        }
+                    }
                     self.prompt_rx = None;
+                    self.remote_prompt_rx = None;
                     self.busy = false;
                     self.push_toast("interrupted");
                 }
@@ -1129,9 +1384,7 @@ impl App {
                     let labels = self.model_labels();
                     if let Some(label) = labels.get(self.selection) {
                         let model = catalog::key_from_label(label);
-                        self.session_models.insert(self.session.info.id.clone(), model.clone());
-                        self.preference.select(&model);
-                        self.output.push(format!("model: {model}"));
+                        self.apply_model(&model).await;
                     }
                     self.mode = Mode::Normal;
                 }
@@ -1139,8 +1392,16 @@ impl App {
                     use opencode_core::permission::Reply;
                     let session_id = self.session.info.id.clone();
                     if let Some(id) = self.pending_permission.take() {
-                        self.session.permission.respond_request(&session_id, &id, Reply::Once);
-                        self.output.push(format!("approved {id}"));
+                        if let Some(remote) = self.remote.clone() {
+                            if let Err(error) = remote.reply_permission(&session_id, &id, "once").await {
+                                self.push_toast(format!("permission failed: {error}"));
+                            } else {
+                                self.output.push(format!("approved {id}"));
+                            }
+                        } else {
+                            self.session.permission.respond_request(&session_id, &id, Reply::Once);
+                            self.output.push(format!("approved {id}"));
+                        }
                     } else if let Some((permission, pattern)) = self.permissions.pop() {
                         self.output.push(format!("approved {permission}:{pattern}"));
                     }
@@ -1153,7 +1414,7 @@ impl App {
                 Mode::ConfirmDelete => {
                     let id = self.confirm_delete.take().unwrap_or_default();
                     self.mode = Mode::Normal;
-                    self.delete_session(&id);
+                    self.delete_session(&id).await;
                 }
                 Mode::Mcp => {
                     let name = self.mcp_labels().get(self.selection).cloned().unwrap_or_default();
@@ -1187,13 +1448,13 @@ impl App {
                     let label = self.subagent_labels().get(self.selection).cloned().unwrap_or_default();
                     let agent = label.trim().trim_start_matches('●').trim_start_matches('↳').trim();
                     let agent = agent.split_whitespace().next().unwrap_or("build").to_owned();
-                    self.session_agents.insert(self.session.info.id.clone(), agent.clone());
+                    self.apply_agent(&agent).await;
                     self.mode = Mode::Normal;
                     self.status = format!("agent: {agent}");
                 }
                 Mode::Agents => {
                     let agent = AGENTS[self.selection.min(AGENTS.len() - 1)];
-                    self.session_agents.insert(self.session.info.id.clone(), agent.to_owned());
+                    self.apply_agent(agent).await;
                     self.mode = Mode::Normal;
                     self.status = format!("agent: {agent}");
                 }
@@ -1268,7 +1529,7 @@ impl App {
             Action::WordForward => self.cursor = self.word_boundary(true),
             Action::WordBackward => self.cursor = self.word_boundary(false),
             Action::Newline => self.insert_char('\n'),
-            Action::Sessions => self.open_sessions(),
+            Action::Sessions => self.open_sessions().await,
             Action::Models => self.open_models(),
             Action::Help => self.mode = Mode::Help,
             Action::Diff => {
@@ -1366,30 +1627,30 @@ impl App {
             Action::CloseTab | Action::ReopenTab => {
                 if action == Action::ReopenTab {
                     if let Some(id) = self.closed_tabs.pop() {
-                        self.restore_tab(&id);
+                        self.restore_tab(&id).await;
                     }
                 } else {
                     let id = self.session.info.id.clone();
                     self.tabs.retain(|tab| tab != &id);
                     self.closed_tabs.push(id);
-                    self.select_tab(1);
+                    self.select_tab(1).await;
                 }
             }
-            Action::NextTab => self.select_tab(1),
-            Action::PrevTab => self.select_tab(-1),
+            Action::NextTab => self.select_tab(1).await,
+            Action::PrevTab => self.select_tab(-1).await,
             Action::CycleRecent => {
                 if let Some(model) = self.preference.cycle_recent(&self.active_model(), false) {
-                    self.apply_model(&model);
+                    self.apply_model(&model).await;
                 }
             }
             Action::CycleRecentReverse => {
                 if let Some(model) = self.preference.cycle_recent(&self.active_model(), true) {
-                    self.apply_model(&model);
+                    self.apply_model(&model).await;
                 }
             }
             Action::CycleFavorite => {
                 if let Some(model) = self.preference.cycle_favorite(&self.active_model()) {
-                    self.apply_model(&model);
+                    self.apply_model(&model).await;
                 }
             }
             Action::ToggleFavorite => {
@@ -1422,7 +1683,7 @@ impl App {
                 let delta = if action == Action::AgentNext { 1 } else { -1 };
                 let next = (index + delta).rem_euclid(AGENTS.len() as isize) as usize;
                 let agent = AGENTS[next];
-                self.session_agents.insert(self.session.info.id.clone(), agent.to_owned());
+                self.apply_agent(agent).await;
                 self.push_toast(format!("agent: {agent}"));
             }
             Action::Timeline => {
@@ -1458,9 +1719,28 @@ impl App {
         self.status = "delete session? (y/n)".to_owned();
     }
 
-    fn apply_model(&mut self, model: &str) {
-        self.session_models.insert(self.session.info.id.clone(), model.to_owned());
+    async fn apply_agent(&mut self, agent: &str) {
+        let id = self.session.info.id.clone();
+        if let Some(remote) = self.remote.clone() {
+            if let Err(error) = remote.set_agent(&id, agent).await {
+                self.push_toast(format!("agent failed: {error}"));
+                return;
+            }
+        }
+        self.session_agents.insert(id, agent.to_owned());
+    }
+
+    async fn apply_model(&mut self, model: &str) {
+        let id = self.session.info.id.clone();
+        if let Some(remote) = self.remote.clone() {
+            if let Err(error) = remote.set_model(&id, model).await {
+                self.push_toast(format!("model failed: {error}"));
+                return;
+            }
+        }
+        self.session_models.insert(id, model.to_owned());
         self.preference.select(model);
+        self.output.push(format!("model: {model}"));
         self.push_toast(format!("model: {model}"));
     }
 

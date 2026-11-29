@@ -28,6 +28,7 @@ async fn main() {
         "run" => handlers::run::handler(&options).await,
         "serve" => handlers::serve::handler(&options).await,
         "session" => handlers::session::handler(&options, subcommand, &parsed.positional[1..]).await,
+        "project" => handlers::project::handler(&options, subcommand, &parsed.positional[1..]).await,
         "plugin" => handlers::plugin::handler(&options, subcommand).await,
         "api" => handlers::api::handler(&options, &parsed.positional, None).await,
         "models" => handlers::models::handler(&options).await,

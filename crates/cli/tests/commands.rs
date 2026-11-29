@@ -63,6 +63,15 @@ fn session_subcommands_and_flags() {
 }
 
 #[test]
+fn project_command_dispatches_rename() {
+    let renamed = run(&["project", "rename", "cli-parity-fixture"]);
+    assert!(renamed.contains("project renamed: cli-parity-fixture"));
+    let listed = run(&["project", "list"]);
+    assert!(!listed.contains("unknown subcommand"));
+    assert!(listed.contains("ses") || !listed.trim().is_empty());
+}
+
+#[test]
 fn auth_switch_persists() {
     let switched = run(&["auth", "switch", "openai"]);
     assert!(switched.contains("active provider: openai"));
