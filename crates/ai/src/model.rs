@@ -22,13 +22,19 @@ pub struct ToolDefinition {
     pub input: Value,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Request {
     pub model: String,
     pub system: String,
     pub messages: Vec<ChatMessage>,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
+    /// Real session id — sent as `x-opencode-session` on the opencode provider.
+    pub session_id: String,
+    /// sha1 project id for the opencode provider's `x-opencode-project`.
+    pub project_id: String,
+    /// Per-provider endpoint override (`provider.<id>.options.baseURL` in config).
+    pub base_url: String,
 }
 
 

@@ -185,9 +185,11 @@ impl App {
 
     fn drain_events(&mut self) {
         while let Some(event) = self.session.bus.try_recv() {
-            if let opencode_core::event::Event::PermissionAsked { id, .. } = event {
-                self.pending_permission = Some(id);
-                self.mode = Mode::Permission;
+            if event.r#type == opencode_core::event::Event::SessionPermissions {
+                if let Some(id) = event.data.get("id").and_then(serde_json::Value::as_str) {
+                    self.pending_permission = Some(id.to_owned());
+                    self.mode = Mode::Permission;
+                }
             }
         }
     }

@@ -40,6 +40,7 @@ fn request() -> Request {
             input: serde_json::json!({}),
         }],
         max_tokens: 128,
+        ..Default::default()
     }
 }
 

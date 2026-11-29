@@ -12,7 +12,8 @@ pub const name: &str = "write";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
-    pub path: String,
+    #[serde(alias = "path")]
+    pub file_path: String,
     pub content: String,
 }
 
@@ -32,7 +33,7 @@ impl Tool for Write {
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "File to write" },
+                "path": { "type": "string", "description": "The path to the file to write" },
                 "content": { "type": "string", "description": "Content to write" },
             },
             "required": ["path", "content"],
@@ -42,7 +43,7 @@ impl Tool for Write {
     async fn execute(&self, args: Value) -> Result<String, Error> {
         let input: Input = serde_json::from_value(args)
             .map_err(|error| Error::ToolFailure(error.to_string()))?;
-        let path = Path::new(&input.path);
+        let path = Path::new(&input.file_path);
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -68,7 +69,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("opencode-write-{}", opencode_util::uid("t")));
         let file = dir.join("nested").join("note.txt");
         Write
-            .execute(serde_json::json!({ "path": file.to_string_lossy(), "content": "hello" }))
+            .execute(serde_json::json!({ "filePath": file.to_string_lossy(), "content": "hello" }))
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");

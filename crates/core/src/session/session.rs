@@ -3,6 +3,7 @@
 use super::schema::{Info, Message};
 use crate::bus::Bus;
 use crate::error::{Error, Result};
+use crate::event;
 use crate::session::message;
 use crate::session::prompt;
 use opencode_util::uid;
@@ -20,7 +21,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// `Session.create(directory)`.
+    /// `Session.create(directory)` — mints a descending `ses_` id and a real
+    /// sha1 project id.
     pub fn create(directory: &Path) -> Self {
         let now = opencode_util::now_ms();
         let bus = Bus::new();
@@ -29,12 +31,26 @@ impl Session {
         Self {
             info: Info {
                 id: uid("ses"),
-                project_id: uid("prj"),
-                directory: directory.to_string_lossy().into_owned(),
+                project_id: crate::project::resolve(directory),
+                location: crate::session::schema::Location {
+                    directory: directory.to_string_lossy().into_owned(),
+                },
+                cost: 0.0,
+                tokens: Default::default(),
+                outcome: None,
+                parent_id: None,
                 title: "New session".to_owned(),
+                title_fixed: None,
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                created_at: now,
-                updated_at: now,
+                revert: None,
+                permission: None,
+                time: opencode_protocol::groups::session::Time {
+                    created: now as i64,
+                    updated: now as i64,
+                    idle: None,
+                    archiving: None,
+                    compacting: None,
+                },
                 share: None,
             },
             messages: Vec::new(),
@@ -49,13 +65,15 @@ impl Session {
 
     pub fn update_title(&mut self, title: impl Into<String>) {
         self.info.title = title.into();
-        self.info.updated_at = opencode_util::now_ms();
-        self.bus.publish(crate::event::Event::SessionUpdated {
-            session_id: self.info.id.clone(),
-        });
+        self.info.title_fixed = Some(true);
+        self.info.touch(opencode_util::now_ms() as i64);
+        self.bus.publish(event::session_renamed(
+            &self.info.id,
+            &self.info.title,
+        ));
     }
 
-    /// `Session.prompt(text)` — the agent loop.
+    /// `Session.prompt(text)` — create the user message, then run the agent loop.
     pub async fn prompt(
         &mut self,
         text: &str,
@@ -69,13 +87,19 @@ impl Session {
         }
         let user_message = message::user(&self.info.id, text);
         self.messages.push(user_message);
-        self.bus.publish(crate::event::Event::MessageUpdated {
-            session_id: self.info.id.clone(),
-            message_id: self.messages.last().unwrap().id().to_owned(),
-        });
-        let message = prompt::prompt(self, config, registry, on_text).await?;
-        self.info.updated_at = opencode_util::now_ms();
-        Ok(message)
+
+        let result = prompt::prompt(self, config, registry, on_text).await;
+        self.info.touch(opencode_util::now_ms() as i64);
+        match result {
+            Ok(message) => Ok(message),
+            Err(error) => {
+                // Session.Error — surfaced to clients as a nullable error payload.
+                self.bus.publish(event::session_error(Some(
+                    serde_json::json!({ "name": "unknown", "data": { "message": error.to_string() } }),
+                )));
+                Err(error)
+            }
+        }
     }
 
     pub fn messages(&self) -> &[Message] {
@@ -96,11 +120,14 @@ impl Session {
         let info = database
             .get_session(id)?
             .ok_or_else(|| Error::SessionNotFound(id.to_owned()))?;
+        let bus = Bus::new();
+        let mut permission = crate::permission::Service::new(&Config::default(), false);
+        permission.bus = Some(bus.clone());
         Ok(Self {
             messages: database.list_messages(id)?,
             info,
-            bus: Bus::new(),
-            permission: crate::permission::Service::new(&Config::default(), false),
+            bus,
+            permission,
         })
     }
 

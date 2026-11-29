@@ -10,7 +10,7 @@ pub struct ProviderConfig {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ConfigSchema {
     pub model: Option<String>,
     pub small_model: Option<String>,

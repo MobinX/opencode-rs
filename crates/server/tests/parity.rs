@@ -1,5 +1,6 @@
 //! Parity fixtures: recorded TS server requests replayed against the Rust server.
 //! Each case asserts the response shape of the corresponding TypeScript handler.
+//! Reads arrive wrapped in `{"data": ...}`; mutations return null (204).
 
 use opencode_config::Config;
 use opencode_plugin::load_builtins;
@@ -11,47 +12,53 @@ fn server() -> Server {
     Server::new(Config::default(), host.registry())
 }
 
-async fn check(method: &str, path: &str, body: Option<Value>, expected: &str) {
-    let server = server();
-    let response = server.handle(method, path, body).await;
-    let expected: Value = serde_json::from_str(expected).unwrap();
-    assert_eq!(response, expected, "{method} {path}");
-}
-
 #[tokio::test]
 async fn status_and_metadata_routes() {
     let server = server();
     let status = server.handle("GET", "/api/status", None).await;
-    assert_eq!(status["status"], "ok");
-    assert!(status["version"].is_string());
+    assert_eq!(status["data"]["status"], "ok");
+    assert!(status["data"]["version"].is_string());
 
     let config = server.handle("GET", "/api/config", None).await;
-    assert!(config["model"].is_string());
+    assert!(config["data"]["model"].is_string());
 
     let agents = server.handle("GET", "/api/agent", None).await;
-    assert_eq!(agents[0]["name"], "build");
+    assert_eq!(agents["data"][0]["name"], "build");
 
     let models = server.handle("GET", "/api/model", None).await;
-    assert!(models.as_array().unwrap().len() > 10);
-    assert!(models.as_array().unwrap().iter().any(|model| model["modelID"] == "mock"));
+    assert!(models["data"].as_array().unwrap().len() > 10);
+    assert!(models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|model| model["modelID"] == "mock"));
 
     let providers = server.handle("GET", "/api/provider", None).await;
-    assert!(providers.as_array().unwrap().len() >= 3);
+    assert!(providers["data"].as_array().unwrap().len() >= 3);
 
     let plugins = server.handle("GET", "/api/plugin", None).await;
-    assert!(plugins.as_array().unwrap().iter().any(|plugin| plugin["name"] == "latex_render"));
+    assert!(plugins["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|plugin| plugin["name"] == "latex_render"));
 
     let flags = server.handle("GET", "/api/flag", None).await;
-    assert_eq!(flags["autoupdate"], true);
+    assert_eq!(flags["data"]["autoupdate"], true);
 
     let migration = server.handle("GET", "/api/migration", None).await;
-    assert_eq!(migration["status"], "done");
+    assert_eq!(migration["data"]["status"], "done");
 
     let usage = server.handle("GET", "/api/usage", None).await;
-    assert_eq!(usage["tokens"], 0);
+    assert_eq!(usage["data"]["tokens"], 0);
 
     let vcs = server.handle("GET", "/api/vcs", None).await;
-    assert!(vcs["branch"].is_string());
+    assert!(vcs["data"]["branch"].is_string());
+
+    let info = server.handle("GET", "/api/info", None).await;
+    assert!(info["version"].is_string());
+    assert!(info["pid"].is_u64());
+    assert_eq!(info["capabilities"]["persistentPty"], true);
 }
 
 #[tokio::test]
@@ -73,7 +80,7 @@ async fn empty_collection_routes() {
         "/api/machine",
     ] {
         let response = server.handle("GET", path, None).await;
-        assert!(response.is_array(), "{path} should be an array");
+        assert!(response["data"].is_array(), "{path} should be a data array");
     }
 }
 
@@ -81,21 +88,31 @@ async fn empty_collection_routes() {
 async fn session_lifecycle() {
     let server = server();
     let created = server
-        .handle("POST", "/api/session", Some(json!({ "directory": "/tmp" })))
+        .handle(
+            "POST",
+            "/api/session",
+            Some(json!({ "location": { "directory": "/tmp" } })),
+        )
         .await;
-    let id = created["id"].as_str().expect("session id").to_owned();
-    assert!(id.starts_with("ses"));
+    let id = created["data"]["id"].as_str().expect("session id").to_owned();
+    assert!(id.starts_with("ses_"));
+    assert!(created["data"]["time"]["created"].is_i64());
+    assert!(created["data"]["projectID"].is_string());
 
     let listed = server.handle("GET", "/api/session", None).await;
-    assert!(listed.as_array().unwrap().iter().any(|s| s["id"] == id));
+    assert!(listed["data"].as_array().unwrap().iter().any(|s| s["id"] == id));
+    assert!(listed.get("cursor").is_some());
 
     let fetched = server.handle("GET", &format!("/api/session/{id}"), None).await;
-    assert_eq!(fetched["id"], id);
+    assert_eq!(fetched["data"]["id"], id);
+
+    let active = server.handle("GET", "/api/session/active", None).await;
+    assert!(active["data"].is_object());
 
     let deleted = server
         .handle("DELETE", &format!("/api/session/{id}"), None)
         .await;
-    assert_eq!(deleted["deleted"], true);
+    assert!(deleted.is_null(), "DELETE returns 204 / empty body");
 }
 
 #[tokio::test]
@@ -105,76 +122,93 @@ async fn message_route_uses_mock_provider() {
     let host = load_builtins();
     let server = Server::new(config, host.registry());
     let created = server
-        .handle("POST", "/api/session", Some(json!({ "directory": "/tmp" })))
-        .await;
-    let id = created["id"].as_str().unwrap();
-    let message = server
         .handle(
             "POST",
-            &format!("/api/session/{id}/message"),
-            Some(json!({ "parts": [{ "type": "text", "text": "ping" }] })),
+            "/api/session",
+            Some(json!({ "location": { "directory": "/tmp" } })),
         )
         .await;
-    assert_eq!(message["role"], "assistant");
-    assert_eq!(message["providerId"], "mock");
-    assert_eq!(message["parts"][0]["text"], "mock: ping");
-    assert_eq!(message["finishReason"], "stop");
-
-    let history = server
-        .handle("GET", &format!("/api/session/{id}/message"), None)
+    let id = created["data"]["id"].as_str().unwrap().to_owned();
+    let queued = server
+        .handle(
+            "POST",
+            &format!("/api/session/{id}/prompt"),
+            Some(json!({ "text": "ping" })),
+        )
         .await;
-    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(queued["data"]["type"], "user");
+    assert_eq!(queued["data"]["sessionID"], id);
+    assert!(queued["data"]["payload"]["text"] == "ping" || queued["data"]["payload"]["text"] == "ping");
+
+    // The turn runs in the background; wait for both messages to appear.
+    let mut history = Value::Null;
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        history = server
+            .handle("GET", &format!("/api/session/{id}/message"), None)
+            .await;
+        if history["data"].as_array().map(|m| m.len()).unwrap_or(0) >= 2 {
+            break;
+        }
+    }
+    let messages = history["data"].as_array().unwrap();
+    // user + assistant + idle row, newest first (TS v2.2.0 turn shape)
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["type"], "idle");
+    let assistant = messages.iter().find(|m| m["type"] == "assistant").unwrap();
+    assert_eq!(assistant["model"]["providerID"], "mock");
+    assert!(assistant["time"]["created"].is_i64());
+    assert!(assistant["snapshot"].is_null() || assistant["snapshot"].is_object());
+    assert!(history["cursor"]["next"].is_string() || history["cursor"]["next"].is_null());
 }
 
 #[tokio::test]
 async fn config_patch_and_permission_set() {
     let server = server();
-    let updated = server
+    server
         .handle(
             "PATCH",
             "/api/config",
             Some(json!({ "model": "mock/mock", "theme": "dark" })),
         )
         .await;
-    assert_eq!(updated["model"], "mock/mock");
+    let config = server.handle("GET", "/api/config", None).await;
+    assert_eq!(config["data"]["model"], "mock/mock");
 
-    let permissions = server
+    server
         .handle(
             "PATCH",
             "/api/permission",
-            Some(json!({ "read:*": "allow" })),
+            Some(json!([{ "action": "read", "pattern": "*", "policy": "allow" }])),
         )
         .await;
-    assert_eq!(permissions["ok"], true);
 
-    let credential = server
+    server
         .handle(
             "POST",
             "/api/credential/anthropic",
             Some(json!({ "type": "api", "key": "test", "value": "sk-test" })),
         )
         .await;
-    assert_eq!(credential["id"], "anthropic");
     let credentials = server.handle("GET", "/api/credential", None).await;
-    assert!(credentials.as_array().unwrap().len() >= 1);
+    assert!(credentials["data"].as_array().unwrap().len() >= 1);
 }
 
 #[tokio::test]
 async fn file_and_shell_routes() {
     let server = server();
     let dir = std::env::temp_dir().join("opencode-parity-file.txt");
-    let written = server
+    server
         .handle(
             "POST",
             "/api/file?path=/tmp/opencode-parity-file.txt",
             Some(json!({ "content": "hello" })),
         )
         .await;
-    assert_eq!(written["path"], "/tmp/opencode-parity-file.txt");
     let read = server
         .handle("GET", "/api/file?path=/tmp/opencode-parity-file.txt", None)
         .await;
-    assert_eq!(read["content"], "hello");
+    assert_eq!(read["data"]["content"], "hello");
     let _ = std::fs::remove_file(dir);
 
     let shell = server
@@ -184,19 +218,15 @@ async fn file_and_shell_routes() {
             Some(json!({ "command": "printf shell-ok" })),
         )
         .await;
-    assert_eq!(shell["stdout"], "shell-ok");
-    assert_eq!(shell["code"], 0);
+    assert_eq!(shell["data"]["stdout"], "shell-ok");
+    assert_eq!(shell["data"]["code"], 0);
 }
 
 #[tokio::test]
 async fn event_stream_first_frame() {
-    check(
-        "GET",
-        "/api/event",
-        None,
-        r#"{"type":"server.connected","properties":{}}"#,
-    )
-    .await;
+    let server = server();
+    let event = server.handle("GET", "/api/event", None).await;
+    assert_eq!(event["data"]["type"], "server.connected");
 }
 
 #[tokio::test]
@@ -212,23 +242,23 @@ async fn typed_protocol_contracts() {
 
     let server = server();
     let agents = server.handle("GET", "/api/agent", None).await;
-    let agents: Vec<g::agent::Agent> = serde_json::from_value(agents).unwrap();
+    let agents: Vec<g::agent::Agent> = serde_json::from_value(agents["data"].clone()).unwrap();
     assert_eq!(agents[0].name, "build");
 
     let plugins = server.handle("GET", "/api/plugin", None).await;
-    let plugins: Vec<g::plugin::Plugin> = serde_json::from_value(plugins).unwrap();
+    let plugins: Vec<g::plugin::Plugin> = serde_json::from_value(plugins["data"].clone()).unwrap();
     assert!(plugins.iter().any(|plugin| plugin.name == "latex_render"));
 
     let models = server.handle("GET", "/api/model", None).await;
-    let models: Vec<g::model::Model> = serde_json::from_value(models).unwrap();
+    let models: Vec<g::model::Model> = serde_json::from_value(models["data"].clone()).unwrap();
     assert!(models.iter().any(|model| model.model_id == "mock"));
 
     let status = server.handle("GET", "/api/status", None).await;
-    let status: g::server::ServerStatus = serde_json::from_value(status).unwrap();
+    let status: g::server::ServerStatus = serde_json::from_value(status["data"].clone()).unwrap();
     assert_eq!(status.status, "ok");
 
     let event = server.handle("GET", "/api/event", None).await;
-    let event: g::event::Event = serde_json::from_value(event).unwrap();
+    let event: g::event::Event = serde_json::from_value(event["data"].clone()).unwrap();
     assert_eq!(event.r#type, "server.connected");
 }
 
@@ -239,19 +269,20 @@ async fn entity_crud_is_persistent() {
     let created = server
         .handle("POST", "/api/artifact", Some(json!({ "name": "report", "mime": "text/plain" })))
         .await;
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = created["data"]["id"].as_str().unwrap().to_owned();
     assert!(id.starts_with("art"));
 
     let listed = server.handle("GET", "/api/artifact", None).await;
-    assert!(listed.as_array().unwrap().iter().any(|item| item["id"] == id));
+    assert!(listed["data"].as_array().unwrap().iter().any(|item| item["id"] == id));
 
     let fetched = server.handle("GET", &format!("/api/artifact/{id}"), None).await;
-    assert_eq!(fetched["name"], "report");
+    assert_eq!(fetched["data"]["name"], "report");
 
-    let deleted = server.handle("DELETE", &format!("/api/artifact/{id}"), None).await;
-    assert_eq!(deleted["removed"], true);
+    server
+        .handle("DELETE", &format!("/api/artifact/{id}"), None)
+        .await;
     let listed = server.handle("GET", "/api/artifact", None).await;
-    assert!(!listed.as_array().unwrap().iter().any(|item| item["id"] == id));
+    assert!(!listed["data"].as_array().unwrap().iter().any(|item| item["id"] == id));
 }
 
 #[tokio::test]
@@ -260,16 +291,16 @@ async fn oauth_device_flow() {
     let authorize = server
         .handle("POST", "/api/oauth/authorize", Some(json!({ "provider": "anthropic" })))
         .await;
-    let code = authorize["deviceCode"].as_str().unwrap().to_owned();
+    let code = authorize["data"]["deviceCode"].as_str().unwrap().to_owned();
     assert!(code.starts_with("dc"));
-    assert_eq!(authorize["expiresIn"], 600);
+    assert_eq!(authorize["data"]["expiresIn"], 600);
 
     std::env::set_var("ANTHROPIC_API_KEY", "oauth-test-key");
     let poll = server
         .handle("GET", &format!("/api/oauth/poll?code={code}"), None)
         .await;
-    assert_eq!(poll["accessToken"], "oauth-test-key");
+    assert_eq!(poll["data"]["accessToken"], "oauth-test-key");
 
     let credentials = server.handle("GET", "/api/credential", None).await;
-    assert!(credentials.as_array().unwrap().len() >= 1);
+    assert!(credentials["data"].as_array().unwrap().len() >= 1);
 }

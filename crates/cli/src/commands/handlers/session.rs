@@ -39,6 +39,7 @@ pub async fn handler(options: &Options, subcommand: Option<&str>, args: &[String
                     let session_id = match &message {
                         opencode_protocol::types::Message::User { session_id, .. } => session_id,
                         opencode_protocol::types::Message::Assistant { session_id, .. } => session_id,
+                        opencode_protocol::types::Message::Idle { session_id, .. } => session_id,
                     };
                     if database.save_message(session_id, &message).is_ok() {
                         imported += 1;

@@ -15,7 +15,8 @@ pub const MAX_READ_LINES: usize = 2000;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
-    pub path: String,
+    #[serde(alias = "path")]
+    pub file_path: String,
     #[serde(default)]
     pub offset: Option<usize>,
     #[serde(default)]
@@ -39,7 +40,7 @@ impl Tool for Read {
         json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "File or directory to read" },
+                "path": { "type": "string", "description": "The path to the file to read" },
                 "offset": { "type": "integer", "description": "1-based line or entry to start from" },
                 "limit": { "type": "integer", "description": "Maximum number of lines or entries (capped at 2000)" },
             },
@@ -50,7 +51,7 @@ impl Tool for Read {
     async fn execute(&self, args: Value) -> Result<String, Error> {
         let input: Input = serde_json::from_value(args)
             .map_err(|error| Error::ToolFailure(error.to_string()))?;
-        let path = Path::new(&input.path);
+        let path = Path::new(&input.file_path);
         let offset = input.offset.unwrap_or(1).max(1);
         let limit = input.limit.unwrap_or(MAX_READ_LINES).min(MAX_READ_LINES);
         if path.is_dir() {
@@ -92,7 +93,7 @@ mod tests {
         let file = dir.join("sample.txt");
         std::fs::write(&file, "a\nb\nc\n").unwrap();
         let output = Read
-            .execute(serde_json::json!({ "path": file.to_string_lossy(), "offset": 2, "limit": 1 }))
+            .execute(serde_json::json!({ "filePath": file.to_string_lossy(), "offset": 2, "limit": 1 }))
             .await
             .unwrap();
         assert_eq!(output, "2: b");

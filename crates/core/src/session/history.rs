@@ -24,7 +24,13 @@ impl History {
 
     pub fn last_user_text(&self) -> Option<String> {
         self.messages.iter().rev().find_map(|message| match message {
-            Message::User { parts, .. } => Some(message::text_of(parts)),
+            Message::User { text, .. } => {
+                if text.is_empty() { None } else { Some(text.clone()) }
+            }
+            Message::Assistant { parts, .. } => {
+                let t = message::text_of(parts);
+                if t.is_empty() { None } else { Some(t) }
+            }
             _ => None,
         })
     }
@@ -54,7 +60,9 @@ mod message {
 
     pub fn text_of_parts(message: &Message) -> String {
         match message {
-            Message::User { parts, .. } | Message::Assistant { parts, .. } => text_of(parts),
+            Message::User { text, .. } => text.clone(),
+            Message::Assistant { parts, .. } => text_of(parts),
+            _ => String::new(),
         }
     }
 }
@@ -69,7 +77,7 @@ mod tests {
     fn revert_and_search() {
         let mut history = History::default();
         history.append(message::user("ses-test", "first message"));
-        history.append(message::assistant("ses-test", "second message", Default::default(), "mock".to_owned()));
+        history.append(message::assistant("ses-test", opencode_protocol::types::Model { model_id: "mock".to_owned(), provider_id: "mock".to_owned() }));
         assert_eq!(history.search("FIRST").len(), 1);
         assert_eq!(history.revert(1), 1);
         assert_eq!(history.messages.len(), 1);

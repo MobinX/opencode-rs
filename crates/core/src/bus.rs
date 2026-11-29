@@ -1,11 +1,11 @@
 //! Port of `packages/core/src/bus.ts`.
 
-use crate::event::Event;
+use crate::event::Payload;
 use tokio::sync::broadcast;
 
 #[derive(Clone)]
 pub struct Bus {
-    tx: broadcast::Sender<Event>,
+    tx: broadcast::Sender<Payload>,
 }
 
 impl Default for Bus {
@@ -20,15 +20,15 @@ impl Bus {
         Self::default()
     }
 
-    pub fn publish(&self, event: Event) {
+    pub fn publish(&self, event: Payload) {
         let _ = self.tx.send(event);
     }
 
-    pub fn try_recv(&self) -> Option<Event> {
+    pub fn try_recv(&self) -> Option<Payload> {
         self.tx.subscribe().try_recv().ok()
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Payload> {
         self.tx.subscribe()
     }
 }
@@ -37,13 +37,16 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::Bus;
-    use crate::event::Event;
+    use crate::event::Payload;
 
     #[test]
     fn queue_is_bounded() {
         let bus = Bus::new();
         for _ in 0..1000 {
-            bus.publish(Event::PtyStarted { id: "pty".to_owned() });
+            bus.publish(Payload {
+                r#type: crate::event::Event::SessionExecutionSucceeded,
+                data: serde_json::json!({ "sessionID": "ses_test" }),
+            });
         }
         let receiver = bus.subscribe();
         assert!(receiver.len() <= 256);

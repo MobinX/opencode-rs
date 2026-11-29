@@ -73,10 +73,33 @@ impl Provider for OpenAI {
             "stream": true,
         });
         if self.id == "opencode" {
-            let session = std::env::var("OPENCODE_SESSION_ID")
-                .unwrap_or_else(|_| "ses_local".to_owned());
-            body["promptCacheKey"] = json!(session);
+            let session = if request.session_id.is_empty() {
+                std::env::var("OPENCODE_SESSION_ID").unwrap_or_default()
+            } else {
+                request.session_id.clone()
+            };
+            if !session.is_empty() {
+                body["promptCacheKey"] = json!(session);
+            }
         }
+        let oc_session = if self.id == "opencode" {
+            if request.session_id.is_empty() {
+                std::env::var("OPENCODE_SESSION_ID").unwrap_or_default()
+            } else {
+                request.session_id.clone()
+            }
+        } else {
+            String::new()
+        };
+        let oc_project = if self.id == "opencode" {
+            if request.project_id.is_empty() {
+                std::env::var("OPENCODE_PROJECT_ID").unwrap_or_default()
+            } else {
+                request.project_id.clone()
+            }
+        } else {
+            String::new()
+        };
         if !request.tools.is_empty() {
             body["tools"] = json!(request.tools.iter().map(|t| json!({
                 "type": "function",
@@ -84,21 +107,28 @@ impl Provider for OpenAI {
             })).collect::<Vec<_>>());
         }
 
+        let base_url = if request.base_url.is_empty() {
+            self.base_url()
+        } else {
+            request.base_url.clone()
+        };
         let mut request = opencode_fetch::Client::new()
-            .post(format!("{}/chat/completions", self.base_url()))
+            .post(format!("{}/chat/completions", base_url))
             .bearer_auth(key)
             .header("content-type", "application/json");
         if self.id == "opencode" {
-            let session = std::env::var("OPENCODE_SESSION_ID")
-                .unwrap_or_else(|_| "ses_local".to_owned());
-            request = request
-                .header("x-opencode-client", "cli")
-                .header("x-opencode-session-id", &session)
-                .header("x-opencode-session", &session)
-                .header("x-session-affinity", &session)
-                .header("x-session-id", &session)
-                .header("x-opencode-project", "prj_local")
-                .header("User-Agent", "opencode/local/local/cli");
+            let session = &oc_session;
+            let project = &oc_project;
+            if !session.is_empty() {
+                request = request
+                    .header("x-opencode-session", &session)
+                    .header("x-session-affinity", &session);
+            }
+            if !project.is_empty() {
+                request = request.header("x-opencode-project", project);
+            }
+            request =
+                request.header("User-Agent", "opencode/latest/2.2.0/cli");
         }
         let response = request
             .json(&body)

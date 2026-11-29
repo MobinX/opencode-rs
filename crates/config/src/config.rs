@@ -18,6 +18,8 @@ pub struct Config {
     pub retry_attempts: usize,
     pub temperature: f64,
     pub path: Option<PathBuf>,
+    /// `provider.<id>.options.baseURL` per provider id.
+    pub provider_base_url: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -33,6 +35,7 @@ impl Default for Config {
             retry_attempts: 2,
             temperature: 0.0,
             path: None,
+            provider_base_url: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -63,6 +66,16 @@ impl Config {
             retry_attempts: 2,
             temperature: 0.0,
             path: if project.exists() { Some(project) } else { None },
+            provider_base_url: schema
+                .provider
+                .iter()
+                .filter_map(|(id, pc)| {
+                    pc.options
+                        .get("baseURL")
+                        .and_then(|v| v.as_str())
+                        .map(|u| (id.clone(), u.to_owned()))
+                })
+                .collect(),
         }
     }
 
@@ -121,5 +134,18 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(config.model(), ("openai".to_owned(), "gpt-5".to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    #[test]
+    fn loads_project_model() {
+        let dir = std::env::temp_dir().join(format!("cfg-{}", opencode_util::uid("t")));
+        std::fs::create_dir_all(dir.join(".opencode")).unwrap();
+        std::fs::write(dir.join(".opencode/opencode.json"), r#"{"model":"opencode/hy4-flash-free"}"#).unwrap();
+        let config = crate::Config::load(&dir);
+        println!("MODEL={}", config.model);
+        assert_eq!(config.model, "opencode/hy4-flash-free");
     }
 }

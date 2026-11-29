@@ -12,6 +12,8 @@ pub fn list(store: &Shared) -> Value {
                 "providerID": model.provider_id,
                 "modelID": model.id,
                 "name": model.name,
+                "enabled": true,
+                "type": "chat",
                 "limit": { "context": model.context, "output": model.output },
                 "capabilities": { "toolCall": model.tool_call, "reasoning": model.reasoning },
                 "cost": { "input": model.input_cost, "output": model.output_cost },

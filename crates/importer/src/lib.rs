@@ -2,8 +2,8 @@
 //! Maps `session_v2`, `session_message` and `session_part` into the Rust store.
 
 use opencode_core::database::Database;
-use opencode_protocol::groups::session::{Info, Share};
-use opencode_protocol::types::{Message, Model, Part, ToolState};
+use opencode_protocol::groups::session::{Info, Location, Share, Time};
+use opencode_protocol::types::{Message, Model, MsgTime, Part, StructuredError, TokenUsage, ToolContent, ToolState, ToolTime};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 use std::path::Path;
@@ -60,11 +60,23 @@ pub fn import(source: &Path, destination: &Path) -> Result<Report, Error> {
         let info = Info {
             id: id.clone(),
             project_id,
-            directory,
+            location: Location { directory },
             title: title.unwrap_or(slug),
             version,
-            created_at: created,
-            updated_at: updated,
+            time: Time {
+                created,
+                updated,
+                idle: None,
+                archiving: None,
+                compacting: None,
+            },
+            parent_id: None,
+            cost: 0.0,
+            tokens: TokenUsage::default(),
+            outcome: None,
+            title_fixed: None,
+            revert: None,
+            permission: None,
             share: share_url.map(|url| Share { url }),
         };
         destination_db.save_session(&info)?;
@@ -88,29 +100,34 @@ pub fn import(source: &Path, destination: &Path) -> Result<Report, Error> {
                 "user" | "synthetic" | "system" => Message::User {
                     id: message_id,
                     session_id: id.clone(),
-                    parts,
-                    agent: data.get("agent").and_then(Value::as_str).unwrap_or("build").to_owned(),
-                    model: parse_model(data.get("model")),
-                    created_at: created,
+                    time: MsgTime { created, ..MsgTime::default() },
+                    text: parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            Part::Text { text, .. } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(""),
+                    files: None,
+                    agents: None,
+                    skills: None,
+                    metadata: Some(data.clone()),
                 },
                 "assistant" => Message::Assistant {
                     id: message_id,
                     session_id: id.clone(),
-                    parts,
+                    time: MsgTime { created, ..MsgTime::default() },
+                    agent: data.get("agent").and_then(Value::as_str).unwrap_or("build").to_owned(),
                     model: parse_model(data.get("model")),
-                    provider_id: data
-                        .get("providerID")
-                        .and_then(Value::as_str)
-                        .unwrap_or("anthropic")
-                        .to_owned(),
-                    tokens: data.get("tokens").and_then(Value::as_i64).unwrap_or(0),
+                    tokens: TokenUsage::default(),
                     cost: data.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
-                    finish_reason: data
-                        .get("finishReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("stop")
-                        .to_owned(),
-                    created_at: created,
+                    error: None,
+                    snapshot: None,
+                    finish: None,
+                    raw_finish: None,
+                    retry: None,
+                    parts,
                 },
                 _ => {
                     report.skipped += 1;
@@ -168,12 +185,15 @@ fn read_parts(
             "reasoning" => Part::Reasoning {
                 id,
                 text: part.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                time: None,
             },
             "tool" => Part::Tool {
                 id,
                 call_id: call_id.unwrap_or_default(),
                 tool: part.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                executed: true,
                 state: parse_tool_state(part.get("state")),
+                time: ToolTime::default(),
             },
             _ => {
                 report.skipped += 1;
@@ -211,32 +231,35 @@ fn parse_tool_state(state: Option<&Value>) -> ToolState {
     match state.get("status").and_then(Value::as_str).unwrap_or_default() {
         "completed" => ToolState::Completed {
             input,
-            output: state
+            content: state
                 .get("content")
                 .and_then(Value::as_array)
                 .map(|items| {
                     items
                         .iter()
                         .filter_map(|item| item.get("text").and_then(Value::as_str))
+                        .map(|text| ToolContent { kind: "text".to_owned(), text: text.to_owned() })
                         .collect::<Vec<_>>()
-                        .join("\n")
                 })
                 .unwrap_or_default(),
-            title: String::new(),
             metadata: state.get("metadata").cloned().unwrap_or(Value::Null),
         },
         "error" => ToolState::Error {
             input,
-            error: state
-                .get("error")
-                .and_then(|error| error.get("message").or_else(|| error.get("name")))
-                .and_then(Value::as_str)
-                .unwrap_or("tool error")
-                .to_owned(),
+            error: StructuredError {
+                kind: "tool.execution".to_owned(),
+                message: state
+                    .get("error")
+                    .and_then(|error| error.get("message").or_else(|| error.get("name")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool error")
+                    .to_owned(),
+            },
+            content: None,
         },
         "running" | "streaming" => ToolState::Running {
             input,
-            title: String::new(),
+            metadata: Value::Null,
         },
         _ => ToolState::Pending { input },
     }
@@ -275,12 +298,12 @@ mod tests {
             "content": [{ "type": "text", "text": "a.txt" }],
         });
         match parse_tool_state(Some(&completed)) {
-            ToolState::Completed { output, .. } => assert_eq!(output, "a.txt"),
+            ToolState::Completed { content, .. } => assert_eq!(content[0].text, "a.txt"),
             other => panic!("unexpected {other:?}"),
         }
         let failed = serde_json::json!({ "status": "error", "error": { "message": "boom" } });
         match parse_tool_state(Some(&failed)) {
-            ToolState::Error { error, .. } => assert_eq!(error, "boom"),
+            ToolState::Error { error, .. } => assert_eq!(error.message, "boom"),
             other => panic!("unexpected {other:?}"),
         }
     }

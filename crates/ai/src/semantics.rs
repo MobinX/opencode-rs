@@ -145,6 +145,7 @@ mod tests {
             messages: Vec::new(),
             tools: Vec::new(),
             max_tokens: 10,
+        ..Default::default()
         };
         assert_eq!(cache_key("mock", &request), cache_key("mock", &request));
     }

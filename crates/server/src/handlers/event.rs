@@ -4,9 +4,9 @@ use serde_json::{json, Value};
 
 /// The first event of every stream must be `server.connected` (see the TS event feed).
 pub fn connected() -> Value {
-    json!({ "type": "server.connected", "properties": {} })
+    json!({ "type": "server.connected", "data": {} })
 }
 
-pub fn subscribe(store: &Shared) -> tokio::sync::broadcast::Receiver<opencode_core::event::Event> {
+pub fn subscribe(store: &Shared) -> tokio::sync::broadcast::Receiver<opencode_core::event::Payload> {
     store.lock().expect("store lock poisoned").bus.subscribe()
 }

@@ -3,7 +3,8 @@
 pub mod migration;
 
 use crate::error::Error;
-use crate::session::schema::{Info, Message};
+use crate::session::schema::Message;
+use opencode_protocol::groups::session::{Info, Location, Time};
 use opencode_util::paths;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -43,11 +44,11 @@ impl Database {
             params![
                 info.id,
                 info.project_id,
-                info.directory,
+                info.directory(),
                 info.title,
                 info.version,
-                info.created_at,
-                info.updated_at,
+                info.created(),
+                info.updated(),
                 info.share.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()),
             ],
         )?;
@@ -64,11 +65,23 @@ impl Database {
             Ok(Info {
                 id: row.get(0)?,
                 project_id: row.get(1)?,
-                directory: row.get(2)?,
+                location: Location { directory: row.get(2)? },
                 title: row.get(3)?,
                 version: row.get(4)?,
-                created_at: row.get(5)?,
-                updated_at: row.get(6)?,
+                time: Time {
+                    idle: None,
+                    created: row.get(5)?,
+                    updated: row.get(6)?,
+                    archiving: None,
+                    compacting: None,
+                },
+                parent_id: None,
+                cost: 0.0,
+                tokens: Default::default(),
+                outcome: None,
+                title_fixed: None,
+                revert: None,
+                permission: None,
                 share: share.and_then(|value| serde_json::from_str(&value).ok()),
             })
         })?;
@@ -91,6 +104,7 @@ impl Database {
         let role = match message {
             Message::User { .. } => "user",
             Message::Assistant { .. } => "assistant",
+            Message::Idle { .. } => "idle",
         };
         connection.execute(
             "INSERT INTO message (id, session_id, role, data, created_at) VALUES (?1, ?2, ?3, ?4, ?5)

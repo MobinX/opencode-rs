@@ -10,9 +10,9 @@ pub fn to_message(session: &mut Session, index: usize) -> usize {
     }
     let removed = session.messages.len() - index;
     session.messages.truncate(index);
-    session.info.updated_at = opencode_util::now_ms();
-    session.bus.publish(crate::event::Event::SessionUpdated {
-        session_id: session.info.id.clone(),
-    });
+    session.info.touch(opencode_util::now_ms() as i64);
+    session.bus.publish(crate::event::session_updated(
+        serde_json::to_value(&session.info).unwrap_or_default(),
+    ));
     removed
 }

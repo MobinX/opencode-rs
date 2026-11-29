@@ -20,6 +20,7 @@ pub async fn text(store: &Shared, prompt: &str) -> Value {
         }],
         tools: Vec::new(),
         max_tokens: 1024,
+    ..Default::default()
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let mut provider = opencode_ai::provider::create(provider_id);

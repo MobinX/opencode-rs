@@ -1,1 +1,1 @@
-[{"name":"figma_fetch","enabled":true},{"name":"gui_render","enabled":true},{"name":"latex_render","enabled":true},{"name":"mermaid_render","enabled":true}]
+{"data":[{"name":"figma_fetch","enabled":true},{"name":"gui_render","enabled":true},{"name":"latex_render","enabled":true},{"name":"mermaid_render","enabled":true}]}

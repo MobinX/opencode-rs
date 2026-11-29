@@ -13,7 +13,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let id = opencode_util::uid("pty");
-    bus.publish(opencode_core::event::Event::PtyStarted { id: id.clone() });
+    bus.publish(opencode_core::event::pty_started(&id));
     let websocket = tokio_tungstenite::accept_async(stream).await?;
     let (mut sink, mut source) = websocket.split();
 
@@ -81,6 +81,6 @@ where
     }
     let _ = child.kill();
     let _ = child.wait();
-    bus.publish(opencode_core::event::Event::PtyStopped { id });
+    bus.publish(opencode_core::event::pty_stopped(&id));
     Ok(())
 }

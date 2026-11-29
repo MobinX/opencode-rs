@@ -8,6 +8,7 @@ pub mod error;
 pub mod event;
 pub mod oauth;
 pub mod permission;
+pub mod project;
 pub mod session;
 pub mod shell;
 pub mod tool;

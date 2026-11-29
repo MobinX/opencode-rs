@@ -1,7 +1,7 @@
 //! Full SSE event feed test (not just the initial connected frame).
 
 use opencode_config::Config;
-use opencode_core::event::Event;
+use opencode_core::event;
 use opencode_plugin::load_builtins;
 use opencode_server::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,6 +9,8 @@ use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn sse_stream_forwards_events() {
+    // Disable Basic auth so the raw TCP client can connect without credentials.
+    std::env::set_var("OPENCODE_SERVER_PASSWORD", "");
     let host = load_builtins();
     let server = Server::new(Config::default(), host.registry());
     let store = server.store.clone();
@@ -32,11 +34,13 @@ async fn sse_stream_forwards_events() {
         }
         data.extend_from_slice(&buffer[..count]);
     }
-    assert!(String::from_utf8_lossy(&data).contains("event: server.connected"));
+    assert!(String::from_utf8_lossy(&data).contains("server.connected"));
 
-    store.lock().expect("store lock").bus.publish(Event::SessionUpdated {
-        session_id: "ses-test".to_owned(),
-    });
+    store
+        .lock()
+        .expect("store lock")
+        .bus
+        .publish(event::session_updated(serde_json::json!({ "id": "ses-test" })));
 
     data.clear();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -47,7 +51,7 @@ async fn sse_stream_forwards_events() {
             _ => break,
         }
         let text = String::from_utf8_lossy(&data);
-        if text.contains("event: session.updated") {
+        if text.contains("\"session.updated\"") {
             assert!(text.contains("ses-test"));
             handle.abort();
             return;
