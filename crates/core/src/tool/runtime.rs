@@ -32,7 +32,7 @@ pub async fn create_registry(_context: &Context) -> Registry {
         std::sync::Arc::new(Grep),
         std::sync::Arc::new(Webfetch),
         std::sync::Arc::new(Websearch),
-        std::sync::Arc::new(Question),
+        std::sync::Arc::new(Question::default()),
         std::sync::Arc::new(Todo::default()),
         std::sync::Arc::new(Skill),
         std::sync::Arc::new(Cd),

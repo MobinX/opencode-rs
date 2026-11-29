@@ -309,12 +309,14 @@ impl App {
             Action::Newline => self.insert_char('\n'),
             Action::Sessions => {
                 self.status = "Loading session history…".to_owned();
+                let config = self.config.clone();
+                let auto = self.session.permission.auto;
                 if let Ok(database) = opencode_core::database::Database::open(&opencode_core::database::Database::default_path()) {
                     self.sessions = database
                         .list_sessions()
                         .unwrap_or_default()
                         .into_iter()
-                        .filter_map(|info| Session::restore(&database, &info.id).ok())
+                        .filter_map(|info| Session::restore_with(&database, &info.id, &config, auto).ok())
                         .collect();
                 }
                 self.mode = Mode::Sessions;

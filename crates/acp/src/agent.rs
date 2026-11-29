@@ -44,7 +44,7 @@ impl Agent {
             })),
             "session/new" => {
                 let directory = params.get("cwd").and_then(Value::as_str).unwrap_or(".");
-                let session = Session::create(Path::new(directory));
+                let session = Session::create_with(Path::new(directory), &self.config, false);
                 let id = session.info.id.clone();
                 self.sessions.insert(id.clone(), session);
                 self.notifications.push(Self::notification(

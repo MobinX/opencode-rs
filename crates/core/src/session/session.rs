@@ -24,9 +24,15 @@ impl Session {
     /// `Session.create(directory)` — mints a descending `ses_` id and a real
     /// sha1 project id.
     pub fn create(directory: &Path) -> Self {
+        Self::create_with(directory, &Config::default(), false)
+    }
+
+    /// `Session.create` with the caller's loaded config and CLI auto-approve
+    /// flag. TS passes both into the permission engine for every session.
+    pub fn create_with(directory: &Path, config: &Config, auto: bool) -> Self {
         let now = opencode_util::now_ms();
         let bus = Bus::new();
-        let mut permission = crate::permission::Service::new(&Config::default(), false);
+        let mut permission = crate::permission::Service::new(config, auto);
         permission.bus = Some(bus.clone());
         Self {
             info: Info {
@@ -131,11 +137,22 @@ impl Session {
 
     /// Restore a session (with messages) from SQLite.
     pub fn restore(database: &crate::database::Database, id: &str) -> Result<Self> {
+        Self::restore_with(database, id, &Config::default(), false)
+    }
+
+    /// Restore with the caller's config/auto flag so resumed sessions get the
+    /// same permission rules as freshly created ones.
+    pub fn restore_with(
+        database: &crate::database::Database,
+        id: &str,
+        config: &Config,
+        auto: bool,
+    ) -> Result<Self> {
         let info = database
             .get_session(id)?
             .ok_or_else(|| Error::SessionNotFound(id.to_owned()))?;
         let bus = Bus::new();
-        let mut permission = crate::permission::Service::new(&Config::default(), false);
+        let mut permission = crate::permission::Service::new(config, auto);
         permission.bus = Some(bus.clone());
         Ok(Self {
             messages: database.list_messages(id)?,
@@ -147,9 +164,18 @@ impl Session {
 
     /// Continue the most recently updated session, or create a new one.
     pub fn open_or_create(directory: &Path, database: &crate::database::Database) -> Result<Self> {
+        Self::open_or_create_with(directory, database, &Config::default(), false)
+    }
+
+    pub fn open_or_create_with(
+        directory: &Path,
+        database: &crate::database::Database,
+        config: &Config,
+        auto: bool,
+    ) -> Result<Self> {
         match database.list_sessions()?.first() {
-            Some(info) => Self::restore(database, &info.id),
-            None => Ok(Self::create(directory)),
+            Some(info) => Self::restore_with(database, &info.id, config, auto),
+            None => Ok(Self::create_with(directory, config, auto)),
         }
     }
 

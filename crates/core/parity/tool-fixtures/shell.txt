@@ -1,1 +1,1 @@
-fixture-ok
+{"status":"completed","exitCode":0,"signal":null,"wallTimeSeconds":0.0,"output":"fixture-ok"}

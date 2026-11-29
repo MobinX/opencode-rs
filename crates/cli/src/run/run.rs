@@ -15,6 +15,8 @@ pub struct Options {
     pub config: Config,
     pub registry: Registry,
     pub host_ids: Vec<String>,
+    /// TS: `input.auto || input.yolo || input.dangerouslySkipPermissions`.
+    pub auto: bool,
     pub flags: BTreeMap<String, String>,
     /// Occurrences of repeatable value flags (e.g. `--file`), in order.
     pub multi: BTreeMap<String, Vec<String>>,
@@ -23,14 +25,16 @@ pub struct Options {
 
 impl Options {
     pub async fn from_parsed(parsed: &Parsed) -> Self {
+        // TS: a bare positional argument is the project directory.
         let directory = parsed
             .positional
             .first()
-            .filter(|_| parsed.flags.contains_key("directory"))
             .map(PathBuf::from)
-            .or_else(|| parsed.flags.get("directory").map(PathBuf::from))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let no_plugins = parsed.flags.get("no-plugins").map(String::as_str) == Some("true");
+        let auto = ["auto", "yolo", "dangerously-skip-permissions"]
+            .iter()
+            .any(|name| parsed.flags.get(*name).map(String::as_str) == Some("true"));
         let mut config = Config::load(&directory);
         if parsed.flags.get("mock").map(String::as_str) == Some("true") {
             config.model = "mock/mock".to_owned();
@@ -61,6 +65,7 @@ impl Options {
             config,
             registry: tools,
             host_ids,
+            auto,
             flags: parsed.flags.clone(),
             multi: parsed.multi.clone(),
             positional: parsed.positional.clone(),
@@ -77,7 +82,7 @@ impl Options {
 
 /// Default command: open the TUI.
 pub async fn interactive(options: &Options) -> Result<()> {
-    let session = Session::create(&options.directory);
+    let session = Session::create_with(&options.directory, &options.config, options.auto);
     let mut app = opencode_tui::App::new(session, options.config.clone(), options.registry.clone());
     app.run(opencode_tui::TerminalSource).await?;
     Ok(())
@@ -130,20 +135,20 @@ pub async fn noninteractive(options: &Options) -> Result<()> {
     )?;
     let mut session = if let Some(id) = options.flags.get("session").cloned() {
         // TS: continue the session, or create it (adopting the given id) if absent.
-        Session::restore(&database, &id).unwrap_or_else(|_| {
-            let mut created = Session::create(&options.directory);
+        Session::restore_with(&database, &id, &options.config, options.auto).unwrap_or_else(|_| {
+            let mut created = Session::create_with(&options.directory, &options.config, options.auto);
             created.info.id = id;
             created
         })
     } else if options.flags.contains_key("continue") {
-        Session::open_or_create(&options.directory, &database)?
+        Session::open_or_create_with(&options.directory, &database, &options.config, options.auto)?
     } else {
-        Session::create(&options.directory)
+        Session::create_with(&options.directory, &options.config, options.auto)
     };
     if options.flags.contains_key("fork") {
         // Fork: a fresh session carrying over the conversation, parented to the source.
         let source = session.clone();
-        let mut forked = Session::create(&options.directory);
+        let mut forked = Session::create_with(&options.directory, &options.config, options.auto);
         forked.info.parent_id = Some(source.info.id.clone());
         forked.info.title = source.info.title.clone();
         forked.info.title_fixed = source.info.title_fixed;
@@ -156,6 +161,48 @@ pub async fn noninteractive(options: &Options) -> Result<()> {
     // Persist the session row up front (TS registers the session before prompting),
     // so resumed ids are durable even if the run fails.
     session.persist(&database)?;
+
+    // TS `noninteractive.ts` subscribes to `permission.asked` and answers it:
+    // `once` under --auto/yolo/skip, otherwise `reject` with feedback. Without
+    // this, a non-interactive run with an ask rule waits for the 3600s timeout.
+    let permission_watcher = {
+        let session = session.clone();
+        let session_id = session.info.id.clone();
+        let auto = options.auto;
+        tokio::spawn(async move {
+            let mut receiver = session.bus.subscribe();
+            while let Ok(payload) = receiver.recv().await {
+                if payload.r#type != opencode_core::event::Event::SessionPermissions {
+                    continue;
+                }
+                let Some(id) = payload
+                    .data
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let action = payload
+                    .data
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("tool");
+                if !auto {
+                    eprintln!("! permission requested: {action}; auto-rejecting");
+                }
+                session.permission.respond_request(
+                    &session_id,
+                    &id,
+                    if auto {
+                        opencode_core::permission::Reply::Once
+                    } else {
+                        opencode_core::permission::Reply::Reject
+                    },
+                );
+            }
+        })
+    };
 
     let files = options.multi.get("file").cloned().unwrap_or_default();
     let (prompt_text, attachments) = attachments::inline(&options.directory, &prompt, &files)?;
@@ -175,6 +222,7 @@ pub async fn noninteractive(options: &Options) -> Result<()> {
     let result = session
         .prompt_with_agent(&agent, &prompt_text, Some(attachments), &options.config, &options.registry, sink)
         .await;
+    permission_watcher.abort();
     session.persist(&database)?;
     match result {
         Ok(_) if json => Ok(()),

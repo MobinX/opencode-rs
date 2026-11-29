@@ -17,6 +17,14 @@ fn run(args: &[&str]) -> String {
 }
 
 #[test]
+fn hidden_permission_flags_absent_from_help() {
+    let help = run(&["--help"]);
+    assert!(help.contains("--auto"));
+    assert!(!help.contains("--yolo"));
+    assert!(!help.contains("--dangerously-skip-permissions"));
+}
+
+#[test]
 fn commands_run() {
     assert!(run(&["--help"]).contains("OpenCode command line interface"));
     assert!(run(&["models"]).contains("anthropic/claude-sonnet-4-5"));

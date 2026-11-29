@@ -10,6 +10,8 @@ pub const name: &str = "edit";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
+    /// TS declares `path`; keep `filePath` as an alias for older Rust callers.
+    #[serde(alias = "path", alias = "filePath")]
     pub file_path: String,
     pub old_string: String,
     pub new_string: String,
@@ -25,9 +27,11 @@ impl Tool for Edit {
     fn description(&self) -> String { "Replace a string in a file. The old string must be unique unless replaceAll is set.".to_owned() }
     fn input(&self) -> Value {
         json!({ "type": "object", "properties": {
-            "filePath": { "type": "string" }, "oldString": { "type": "string" },
-            "newString": { "type": "string" }, "replaceAll": { "type": "boolean" }
-        }, "required": ["filePath", "oldString", "newString"] })
+            "path": { "type": "string", "description": "File to edit" },
+            "oldString": { "type": "string", "description": "Exact text to find and replace" },
+            "newString": { "type": "string", "description": "Text to replace oldString with" },
+            "replaceAll": { "type": "boolean" }
+        }, "required": ["path", "oldString", "newString"] })
     }
     async fn execute(&self, args: Value) -> Result<String, Error> {
         let input: Input = serde_json::from_value(args).map_err(|e| Error::ToolFailure(e.to_string()))?;
@@ -58,7 +62,7 @@ mod tests {
     async fn replaces_unique_string() {
         let path = std::env::temp_dir().join(format!("edit-{}", opencode_util::uid("t")));
         tokio::fs::write(&path, "hello world").await.unwrap();
-        Edit.execute(serde_json::json!({ "filePath": path.to_string_lossy(), "oldString": "world", "newString": "rust" })).await.unwrap();
+        Edit.execute(serde_json::json!({ "path": path.to_string_lossy(), "oldString": "world", "newString": "rust" })).await.unwrap();
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "hello rust");
         tokio::fs::remove_file(path).await.unwrap();
     }

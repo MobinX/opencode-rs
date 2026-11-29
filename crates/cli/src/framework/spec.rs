@@ -63,7 +63,7 @@ impl Spec {
         }
         if !self.flags.is_empty() {
             out.push_str("\nGlobal flags:\n");
-            for flag in &self.flags {
+            for flag in self.flags.iter().filter(|flag| !flag.hidden) {
                 out.push_str(&format!("  --{:<24} {}\n", flag.name, flag.description));
             }
         }

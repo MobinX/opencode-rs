@@ -5,7 +5,15 @@ use opencode_core::tool::{create_registry, Context};
 use std::path::PathBuf;
 
 fn normalize(output: String, dir: &PathBuf) -> String {
-    output.replace(&dir.to_string_lossy().to_string(), "<DIR>")
+    let output = output.replace(&dir.to_string_lossy().to_string(), "<DIR>");
+    // Timing is not deterministic; keep the field but pin its value.
+    match serde_json::from_str::<serde_json::Value>(&output) {
+        Ok(mut value) if value.get("wallTimeSeconds").is_some() => {
+            value["wallTimeSeconds"] = serde_json::json!(0.0);
+            value.to_string()
+        }
+        _ => output,
+    }
 }
 
 fn fixture_dir() -> PathBuf {
@@ -40,10 +48,13 @@ async fn generate() {
         ("shell", "shell", serde_json::json!({ "command": "printf fixture-ok" })),
         ("read", "read", serde_json::json!({ "path": dir.join("a.txt").to_string_lossy() })),
         ("write", "write", serde_json::json!({ "path": dir.join("write.txt").to_string_lossy(), "content": "hello" })),
-        ("edit", "edit", serde_json::json!({ "filePath": dir.join("a.txt").to_string_lossy(), "oldString": "alpha", "newString": "ALPHA" })),
+        ("edit", "edit", serde_json::json!({ "path": dir.join("a.txt").to_string_lossy(), "oldString": "alpha", "newString": "ALPHA" })),
         ("glob", "glob", serde_json::json!({ "pattern": "*.txt", "path": dir.to_string_lossy() })),
         ("grep", "grep", serde_json::json!({ "pattern": "beta", "path": dir.to_string_lossy() })),
-        ("question", "question", serde_json::json!({ "question": "how?", "answer": "fine" })),
+        ("question", "question", serde_json::json!({
+            "questions": [{ "question": "how?", "header": "Choice", "options": [{ "label": "fine", "description": "ok" }] }],
+            "answers": [["fine"]]
+        })),
         ("opencode", "opencode", serde_json::json!({})),
         ("codemode_agents", "codemode_agents", serde_json::json!({})),
         ("mcp_events", "mcp_events", serde_json::json!({})),
@@ -63,10 +74,13 @@ async fn tools_match_fixtures() {
         ("shell", "shell", serde_json::json!({ "command": "printf fixture-ok" })),
         ("read", "read", serde_json::json!({ "path": dir.join("a.txt").to_string_lossy() })),
         ("write", "write", serde_json::json!({ "path": dir.join("write.txt").to_string_lossy(), "content": "hello" })),
-        ("edit", "edit", serde_json::json!({ "filePath": dir.join("a.txt").to_string_lossy(), "oldString": "alpha", "newString": "ALPHA" })),
+        ("edit", "edit", serde_json::json!({ "path": dir.join("a.txt").to_string_lossy(), "oldString": "alpha", "newString": "ALPHA" })),
         ("glob", "glob", serde_json::json!({ "pattern": "*.txt", "path": dir.to_string_lossy() })),
         ("grep", "grep", serde_json::json!({ "pattern": "beta", "path": dir.to_string_lossy() })),
-        ("question", "question", serde_json::json!({ "question": "how?", "answer": "fine" })),
+        ("question", "question", serde_json::json!({
+            "questions": [{ "question": "how?", "header": "Choice", "options": [{ "label": "fine", "description": "ok" }] }],
+            "answers": [["fine"]]
+        })),
         ("opencode", "opencode", serde_json::json!({})),
         ("codemode_agents", "codemode_agents", serde_json::json!({})),
         ("mcp_events", "mcp_events", serde_json::json!({})),
@@ -88,7 +102,7 @@ async fn all_typescript_builtin_tools_are_registered() {
     let names = registry.names();
     for expected in [
         "shell", "read", "write", "edit", "patch", "glob", "grep", "webfetch", "websearch",
-        "question", "todo", "subagent", "skill", "cd", "machine", "file_diff", "session_search",
+        "question", "todowrite", "subagent", "skill", "cd", "machine", "file_diff", "session_search",
         "session_interrupt", "image_generate", "video_generate", "opencode", "artifact",
         "automation", "codemode_agents", "mcp_events", "mcp_resource",
     ] {

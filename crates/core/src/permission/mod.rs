@@ -373,6 +373,21 @@ mod tests {
         assert_eq!(service.policy(&action, "ls"), Policy::Allow);
     }
 
+    #[tokio::test]
+    async fn auto_flag_short_circuits_asks_but_not_denies() {
+        let mut config = Config::default();
+        config.permission = BTreeMap::from([("bash:rm*".to_owned(), "deny".to_owned())]);
+        let service = Service::new(&config, true);
+        assert_eq!(service.check("bash", "ls"), Policy::Allow);
+        assert_eq!(service.check("bash", "rm x"), Policy::Deny);
+        // TS: auto-approve never waits for a client when the rule says ask.
+        service
+            .ask("ses_test", "bash", "run ls", Some("ls".into()), serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(service.pending().is_empty());
+    }
+
     #[test]
     fn gate_approves_denies() {
         let mut config = Config::default();

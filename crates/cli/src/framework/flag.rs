@@ -8,6 +8,8 @@ pub struct Flag {
     pub takes_value: bool,
     /// May be passed multiple times; occurrences land in `Parsed.multi`.
     pub repeatable: bool,
+    /// Hidden from help/completions (TS `Flag.withHidden`).
+    pub hidden: bool,
 }
 
 impl Flag {
@@ -18,6 +20,7 @@ impl Flag {
             description,
             takes_value: false,
             repeatable: false,
+            hidden: false,
         }
     }
 
@@ -28,6 +31,7 @@ impl Flag {
             description,
             takes_value: true,
             repeatable: false,
+            hidden: false,
         }
     }
 
@@ -38,11 +42,18 @@ impl Flag {
             description,
             takes_value: true,
             repeatable: true,
+            hidden: false,
         }
     }
 
     pub const fn with_alias(mut self, alias: &'static str) -> Self {
         self.alias = Some(alias);
+        self
+    }
+
+    /// TS `Flag.withHidden` — omit from help and completions.
+    pub const fn hidden(mut self) -> Self {
+        self.hidden = true;
         self
     }
 }
