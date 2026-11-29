@@ -17,8 +17,9 @@ jobs:
           python3 - <<'PY'
           import os
           log = open('/tmp/test.log', errors='replace').read()
-          # cargo prints the error/failure block near the end; keep a generous tail
-          tail = log[-14000:]
+          # GitHub caps step annotations at 10; keep only the final 8k chars,
+          # where the actual failure lives.
+          tail = log[-8000:]
           for i in range(0, len(tail), 900):
               chunk = tail[i:i+900]
               msg = chunk.replace('\r', '').replace('\n', '%0A')
