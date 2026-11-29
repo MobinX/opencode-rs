@@ -30,7 +30,9 @@ fn commands_run() {
     assert!(run(&["models"]).contains("anthropic/claude-sonnet-4-5"));
     assert!(run(&["plugin", "list"]).contains("latex"));
     assert!(run(&["stats"]).contains("sessions:"));
-    assert!(run(&["session", "list"]).contains("sessions") || run(&["session", "list"]).is_empty());
+    // Session list now prints one `id  title` row per session (or nothing).
+    let sessions = run(&["session", "list"]);
+    assert!(!sessions.contains("unknown subcommand"));
     assert!(run(&["auth", "list"]).is_empty() || !run(&["auth", "list"]).is_empty());
     assert!(run(&["service", "status"]).contains("status:"));
     assert!(run(&["mcp", "list"]).is_empty() || !run(&["mcp", "list"]).is_empty());
@@ -44,4 +46,27 @@ fn commands_run() {
         .output()
         .unwrap();
     assert!(import.status.success());
+}
+
+#[test]
+fn session_subcommands_and_flags() {
+    // JSON list format and max-count are accepted by the session handler.
+    let json = run(&["session", "list", "--format", "json", "--max-count", "2"]);
+    assert!(json.trim_start().starts_with('['));
+    // Deleting an unknown session is a no-op that prints the resolved ids.
+    let deleted = run(&["session", "delete", "ses_does_not_exist"]);
+    assert!(deleted.contains("deleted ses_does_not_exist"));
+    // Project rename is exposed as a session-handler subcommand until the
+    // CLI dispatcher gains a dedicated `project` arm.
+    let renamed = run(&["session", "rename", "parity-fixture"]);
+    assert!(renamed.contains("project renamed: parity-fixture"));
+}
+
+#[test]
+fn auth_switch_persists() {
+    let switched = run(&["auth", "switch", "openai"]);
+    assert!(switched.contains("active provider: openai"));
+    let list = run(&["auth", "list", "--format", "json"]);
+    assert!(list.contains("\"active\""));
+    run(&["auth", "switch", "anthropic"]);
 }

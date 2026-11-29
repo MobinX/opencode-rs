@@ -1,6 +1,7 @@
 //! Port of `packages/tui/src/**` — native full-screen terminal UI.
 
 pub mod app;
+pub mod catalog;
 pub mod clipboard;
 pub mod commands;
 pub mod edge;
@@ -9,6 +10,7 @@ pub mod history;
 pub mod mini;
 pub mod mini_shell;
 pub mod sync;
+pub mod transcript;
 
 pub use app::{App, Mode};
 pub use event::{Event, EventSource, ScriptedSource, TerminalSource};

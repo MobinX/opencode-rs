@@ -36,30 +36,77 @@ impl EventSource for ScriptedSource {
 }
 
 /// Map a crossterm key event to the same names as the TS keymap.
+///
+/// Modifier prefixes matter: TS distinguishes plain Enter (submit) from
+/// Shift/Alt/Ctrl+Enter (newline), and Ctrl+C clears the prompt before it
+/// quits. Keeping the modifiers in the name lets the keymap express both.
 pub fn key_name(event: &crossterm::event::KeyEvent) -> String {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let name = match event.code {
-        KeyCode::Enter => "enter".to_owned(),
-        KeyCode::Backspace => "backspace".to_owned(),
-        KeyCode::Delete => "delete".to_owned(),
-        KeyCode::Left => "left".to_owned(),
-        KeyCode::Right => "right".to_owned(),
-        KeyCode::Up => "up".to_owned(),
-        KeyCode::Down => "down".to_owned(),
-        KeyCode::Home => "home".to_owned(),
-        KeyCode::End => "end".to_owned(),
-        KeyCode::Tab => "tab".to_owned(),
-        KeyCode::Esc => "esc".to_owned(),
+    let mut parts = Vec::new();
+    if event.modifiers.contains(KeyModifiers::CONTROL) {
+        parts.push("ctrl");
+    }
+    if event.modifiers.contains(KeyModifiers::SHIFT) {
+        parts.push("shift");
+    }
+    if event.modifiers.contains(KeyModifiers::ALT) {
+        parts.push("alt");
+    }
+    if event.modifiers.contains(KeyModifiers::SUPER) {
+        parts.push("super");
+    }
+    let base = match event.code {
+        KeyCode::Enter => "enter",
+        KeyCode::Backspace => "backspace",
+        KeyCode::Delete => "delete",
+        KeyCode::Left => "left",
+        KeyCode::Right => "right",
+        KeyCode::Up => "up",
+        KeyCode::Down => "down",
+        KeyCode::Home => "home",
+        KeyCode::End => "end",
+        KeyCode::Tab => "tab",
+        KeyCode::BackTab => "shift+tab",
+        KeyCode::Esc => "esc",
+        KeyCode::PageUp => "pageup",
+        KeyCode::PageDown => "pagedown",
+        KeyCode::Insert => "insert",
+        KeyCode::F(n) => return format!("f{n}"),
         KeyCode::Char(ch) => {
             if event.modifiers.contains(KeyModifiers::CONTROL) && ch.is_ascii_alphabetic() {
-                format!("ctrl+{}", ch.to_ascii_lowercase())
-            } else {
-                return format!("char:{ch}");
+                return format!("ctrl+{}", ch.to_ascii_lowercase());
             }
+            if event.modifiers.contains(KeyModifiers::SHIFT) && ch.is_ascii_uppercase() {
+                // Shift+letter is an ordinary typed character, not a distinct
+                // binding; the TUI receives it through Event::Char.
+                return format!("char:{}", ch.to_ascii_lowercase());
+            }
+            return format!("char:{ch}");
         }
-        _ => "unknown".to_owned(),
+        _ => "unknown",
     };
-    name
+    if parts.is_empty() {
+        base.to_owned()
+    } else {
+        parts.push(base);
+        parts.join("+")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_name;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn keeps_modifiers() {
+        let plain = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(key_name(&plain), "enter");
+        let shift = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(key_name(&shift), "shift+enter");
+        let ctrl = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(key_name(&ctrl), "ctrl+p");
+    }
 }
 
 /// Real terminal event source backed by crossterm.

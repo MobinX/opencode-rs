@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod models;
 pub mod pair;
 pub mod plugin;
+pub mod project;
 pub mod reload;
 pub mod run;
 pub mod serve;
