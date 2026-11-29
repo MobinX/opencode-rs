@@ -81,18 +81,18 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 |---|---|---|---|---|---|
 | A01 | high | ACP drives in-memory Session, no server/persistence | `acp.ts:25` | `acp/lib.rs:13` | OPEN |
 | A02 | high | Prompt handled inline; `session/cancel` buffered until turn ends | `agent.ts:26` | `acp/lib.rs:20` | OPEN |
-| A03 | high | Notifications buffered after prompt response (clients drop updates) | `connection.ts:37` | `acp/lib.rs:26` | OPEN |
-| A04 | high | `session/cancel` sent as notification (no id) fails to deserialize | `agent.ts:116` | `protocol.rs:7` | OPEN |
+| A03 | high | Notifications buffered after prompt response (clients drop updates) | `connection.ts:37` | `acp/lib.rs:26` | PARTIAL (B4: updates now written before response; still batched, not streamed live) |
+| A04 | high | `session/cancel` sent as notification (no id) fails to deserialize | `agent.ts:116` | `protocol.rs:7` | PARTIAL (B4: id-less notifications parsed and cancel recorded; no real in-flight interruption) |
 | A05 | high | Missing methods: authenticate, session/delete, resume, close, fork, set_config_option, set_mode, steering | `agent.ts:68` | `agent.rs:129` | OPEN |
 | A06 | high | No `session/request_permission` — tool asks hang 3600s | `permission.ts:39` | — | OPEN |
 | A07 | high | `initialize` missing capabilities/meta/authMethods | `service.ts:130` | `agent.rs:40` | OPEN |
 | A08 | high | No auth / authRequired error mapping | `service.ts:132` | `agent.rs:40` | OPEN |
 | A09 | high | Prompt content blocks: only first text read | `content.ts:12` | `agent.rs:76` | OPEN |
-| A10 | high | Text deltas lack `messageId`, duplicate full-text final chunk | `translate.ts:323` | `agent.rs:94` | OPEN |
+| A10 | high | Text deltas lack `messageId`, duplicate full-text final chunk | `translate.ts:323` | `agent.rs:94` | PARTIAL (B4: messageId added, duplicate removed; id is synthetic) |
 | A11 | high | No tool_call/tool_call_update content blocks | `tool.ts:67` | — | OPEN |
 | A12 | med | No `agent_thought_chunk` reasoning deltas | `translate.ts:332` | `session/prompt.rs:122` | OPEN |
 | A13 | med | `session/load` returns `sessionId` not `configOptions`, no replay | `service.ts:174` | `agent.rs:56` | OPEN |
-| A14 | med | `session/new` returns no `configOptions`, emits spurious chunk, accepts relative cwd | `service.ts:162` | `agent.rs:45` | OPEN |
+| A14 | med | `session/new` returns no `configOptions`, emits spurious chunk, accepts relative cwd | `service.ts:162` | `agent.rs:45` | PARTIAL (B4: configOptions + no spurious chunk; cwd validation still open) |
 | A15 | med | No `available_commands_update` | `sessions.ts:121` | — | OPEN |
 | A16 | med | No config_option/session_info/compaction/usage updates | `sessions.ts:81` | — | OPEN |
 | A17 | med | `session/list` shape lacks cwd/title/timestamps/cursor | `service.ts:191` | `agent.rs:69` | OPEN |
@@ -102,7 +102,7 @@ Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS 
 | A21 | med | cwd/MCP/additionalDirectories ignored | `directories.ts:16` | `agent.rs:46` | OPEN |
 | A22 | med | Elicitation unsupported | `elicitation.ts:87` | — | OPEN |
 | A23 | low | No message size limit | `acp.ts:36` | `lib.rs:20` | OPEN |
-| A24 | low | Agent name/version differs (`opencode-rust` vs `OpenCode`) | `service.ts:154` | `agent.rs:42` | OPEN |
+| A24 | low | Agent name/version differs (`opencode-rust` vs `OpenCode`) | `service.ts:154` | `agent.rs:42` | FIXED (B4) |
 
 ## 4. TUI / CLI journey
 

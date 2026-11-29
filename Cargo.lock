@@ -959,6 +959,7 @@ dependencies = [
  "opencode-core",
  "opencode-plugin",
  "opencode-plugin-abi",
+ "opencode-util",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

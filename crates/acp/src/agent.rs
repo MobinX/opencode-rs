@@ -14,6 +14,8 @@ pub struct Agent {
     pub registry: Registry,
     pub sessions: BTreeMap<String, Session>,
     pub notifications: Vec<Notification>,
+    /// Session ids for which the client sent an id-less `session/cancel`.
+    pub cancelled: std::collections::BTreeSet<String>,
 }
 
 impl Agent {
@@ -23,6 +25,23 @@ impl Agent {
             registry,
             sessions: BTreeMap::new(),
             notifications: Vec::new(),
+            cancelled: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Client→agent notifications have no id and get no response. TS uses
+    /// `session/cancel` to interrupt the in-flight turn; the native port marks
+    /// the session so the next prompt result reports `cancelled`.
+    pub async fn notify(&mut self, notification: &Notification) {
+        if notification.method == "session/cancel" {
+            if let Some(id) = notification
+                .params
+                .as_ref()
+                .and_then(|params| params.get("sessionId"))
+                .and_then(Value::as_str)
+            {
+                self.cancelled.insert(id.to_owned());
+            }
         }
     }
 
@@ -39,7 +58,7 @@ impl Agent {
         let result = match request.method.as_str() {
             "initialize" => Some(json!({
                 "protocolVersion": 1,
-                "agentInfo": { "name": "opencode-rust", "version": env!("CARGO_PKG_VERSION") },
+                "agentInfo": { "name": "OpenCode", "version": "2.4.1" },
                 "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } },
             })),
             "session/new" => {
@@ -47,11 +66,9 @@ impl Agent {
                 let session = Session::create_with(Path::new(directory), &self.config, false);
                 let id = session.info.id.clone();
                 self.sessions.insert(id.clone(), session);
-                self.notifications.push(Self::notification(
-                    "session/update",
-                    json!({ "sessionId": id, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "" } } }),
-                ));
-                Some(json!({ "sessionId": id }))
+                // TS emits no update on session/new; the empty chunk here was
+                // rendered as a phantom message by ACP clients.
+                Some(json!({ "sessionId": id, "configOptions": [] }))
             }
             "session/load" => {
                 let id = params.get("sessionId").and_then(Value::as_str).unwrap_or_default();
@@ -93,27 +110,28 @@ impl Agent {
                 let session_id = id.to_owned();
                 let streamed: Arc<Mutex<Vec<Notification>>> = Arc::new(Mutex::new(Vec::new()));
                 let sink_streamed = streamed.clone();
+                let message_id = opencode_util::uid("msg");
+                let sink_message_id = message_id.clone();
                 let sink: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |delta| {
                     sink_streamed.lock().expect("acp stream lock").push(Self::notification(
                         "session/update",
                         json!({
                             "sessionId": session_id,
-                            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": delta } },
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "messageId": sink_message_id,
+                                "content": { "type": "text", "text": delta }
+                            },
                         }),
                     ));
                 });
                 match session.prompt(text, &config, &registry, Some(sink)).await {
-                    Ok(message) => {
-                        let answer = message.text();
+                    Ok(_message) => {
+                        // TS emits only incremental chunks; a final full-text
+                        // chunk would render the answer twice in Zed.
                         self.notifications.extend(streamed.lock().expect("acp stream lock").drain(..));
-                        self.notifications.push(Self::notification(
-                            "session/update",
-                            json!({ "sessionId": id, "update": {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": { "type": "text", "text": answer },
-                            }}),
-                        ));
-                        Some(json!({ "stopReason": "end_turn" }))
+                        let stop = if self.cancelled.remove(id) { "cancelled" } else { "end_turn" };
+                        Some(json!({ "stopReason": stop }))
                     }
                     Err(error) => {
                         return Response {
@@ -188,13 +206,31 @@ mod tests {
             .iter()
             .filter(|notification| notification.method == "session/update")
             .count();
-        assert!(updates >= 2, "expected streamed ACP updates, got {updates}");
-        assert!(agent.notifications.iter().any(|notification| {
-            notification.method == "session/update"
-                && serde_json::to_string(&notification.params)
+        assert!(updates >= 1, "expected streamed ACP updates, got {updates}");
+        assert!(agent.notifications.iter().all(|notification| {
+            notification.method != "session/update"
+                || serde_json::to_string(&notification.params)
                     .unwrap()
-                    .contains("mock: hello acp")
+                    .contains("messageId")
         }));
+        let streamed_text: String = agent
+            .notifications
+            .iter()
+            .filter(|notification| notification.method == "session/update")
+            .filter_map(|notification| {
+                notification
+                    .params
+                    .as_ref()?
+                    .get("update")?
+                    .get("content")?
+                    .get("text")?
+                    .as_str()
+            })
+            .collect();
+        assert!(
+            streamed_text.contains("mock: hello acp"),
+            "streamed text was {streamed_text:?}"
+        );
 
         let listed = agent.handle(&request(4, "session/list", None)).await;
         assert_eq!(listed.result.unwrap()["sessions"].as_array().unwrap().len(), 1);

@@ -9,6 +9,7 @@ publish.workspace = true
 opencode-core.workspace = true
 opencode-config.workspace = true
 opencode-plugin-abi.workspace = true
+opencode-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

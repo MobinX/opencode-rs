@@ -31,6 +31,16 @@ pub struct Notification {
 }
 
 
+/// A JSON-RPC message without `id` is a client→agent notification (ACP sends
+/// `session/cancel` this way). Such messages must not be silently discarded.
+pub fn parse_notification(line: &str) -> Option<Notification> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("id").is_some() {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
 /// Strict JSON parsing: unlike `JSON.parse`, trailing data is rejected.
 pub fn parse_request(line: &str) -> Option<Request> {
     let mut deserializer = serde_json::Deserializer::from_str(line);
