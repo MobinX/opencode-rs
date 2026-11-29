@@ -156,6 +156,9 @@ pub fn event_updates(event: &Payload, cwd: &str, session_id: &str, state: &mut T
         | Event::PermissionReplied
         | Event::ProjectUpdated
         | Event::ServerConnected => Vec::new(),
+        // Additional vocabulary events are forwarded over HTTP SSE; ACP has no
+        // equivalent session update for them yet.
+        _ => Vec::new(),
     }
 }
 
