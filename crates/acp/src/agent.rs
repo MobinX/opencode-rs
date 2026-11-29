@@ -125,6 +125,7 @@ impl Agent {
         if notification.method == "session/cancel" || notification.method == "$/cancel_request" {
             if let Some(id) = session_id {
                 self.cancelled.insert(id.clone());
+                cancel_session_forms(&id);
                 if let Some(sender) = self.cancel_signals.lock().expect("acp cancel lock").remove(&id) {
                     let _ = sender.send(());
                 }
@@ -669,6 +670,7 @@ impl Agent {
 
     fn cancel(&mut self, session_id: &str) {
         self.cancelled.insert(session_id.to_owned());
+        cancel_session_forms(session_id);
         if let Some(sender) = self.cancel_signals.lock().expect("acp cancel lock").remove(session_id) {
             let _ = sender.send(());
         }
@@ -708,6 +710,7 @@ impl Agent {
             }
         };
         let config = self.config.clone();
+        let form_capability = self.capabilities.form_elicitation;
         let registry = self.registry.clone();
         let database = self.database.clone();
         let channel = self.channel.clone();
@@ -734,6 +737,7 @@ impl Agent {
                     sessions,
                     cancel_signals,
                     session_id: id,
+                    form_capability,
                     cancel_rx,
                 },
             )
@@ -791,7 +795,18 @@ struct RunPrompt {
     sessions: Sessions,
     cancel_signals: Arc<Mutex<BTreeMap<String, oneshot::Sender<()>>>>,
     session_id: String,
+    form_capability: bool,
     cancel_rx: oneshot::Receiver<()>,
+}
+
+/// Interrupt every pending form owned by a session so the tool asker unblocks.
+fn cancel_session_forms(session_id: &str) {
+    let service = opencode_core::form::global();
+    for form in service.list(Some(session_id)) {
+        if let Some(id) = form.get("id").and_then(Value::as_str) {
+            let _ = service.cancel(id, None);
+        }
+    }
 }
 
 async fn run_prompt(input: RunPrompt) -> Result<Value, RequestError> {
@@ -805,6 +820,7 @@ async fn run_prompt(input: RunPrompt) -> Result<Value, RequestError> {
         sessions,
         cancel_signals,
         session_id,
+        form_capability,
         mut cancel_rx,
     } = input;
     let cwd = entry.cwd.clone();
@@ -857,6 +873,24 @@ async fn run_prompt(input: RunPrompt) -> Result<Value, RequestError> {
                                 }
                                 continue;
                             }
+                            if event.r#type == Event::FormCreated {
+                                if let Some(form) = event.data.get("form").cloned() {
+                                    let channel = pump_channel.clone();
+                                    let service = opencode_core::form::global().clone();
+                                    let session = pump_session.clone();
+                                    tokio::spawn(async move {
+                                        crate::elicitation::bridge_form(
+                                            &service,
+                                            &channel,
+                                            &session,
+                                            form_capability,
+                                            &form,
+                                        )
+                                        .await;
+                                    });
+                                }
+                                continue;
+                            }
                             let updates = translate::event_updates(&event, &pump_cwd, &pump_session, &mut pump_state.lock().expect("acp turn lock"));
                             for update in updates {
                                 if let Ok(notification) = serde_json::from_value::<Notification>(update) {
@@ -890,6 +924,7 @@ async fn run_prompt(input: RunPrompt) -> Result<Value, RequestError> {
         result = prompt => Ok(result),
         _ = &mut cancel_rx => {
             cancelled = true;
+            cancel_session_forms(&session_id);
             Err(())
         }
     };

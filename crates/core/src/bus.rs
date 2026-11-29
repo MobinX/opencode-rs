@@ -31,6 +31,12 @@ impl Bus {
     pub fn subscribe(&self) -> broadcast::Receiver<Payload> {
         self.tx.subscribe()
     }
+
+    /// Number of live subscribers — used by the form service to detect that no
+    /// client can display a question (TS `cancelUnshown`).
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
 }
 
 
