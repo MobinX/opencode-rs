@@ -2,7 +2,10 @@
 
 use super::schema::Message;
 use super::history::History;
+use crate::bus::Bus;
+use crate::event;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +36,31 @@ pub fn compact(history: &History, threshold: usize) -> CompactionResult {
     let mut messages = vec![super::message::user("__compaction__", &format!("Summary of earlier conversation:\n{summary}"))];
     messages.extend_from_slice(&history.messages[split..]);
     CompactionResult { messages, summary }
+}
+
+/// Same compaction, but publishes the TS lifecycle events on the session bus.
+pub fn compact_with_events(
+    history: &History,
+    threshold: usize,
+    session_id: &str,
+    bus: &Bus,
+) -> CompactionResult {
+    bus.publish(event::compaction_started(session_id, "manual", None));
+    let result = compact(history, threshold);
+    if result.summary.is_empty() {
+        return result;
+    }
+    bus.publish(event::compaction_delta(session_id, &result.summary));
+    bus.publish(event::compaction_ended(
+        session_id,
+        "manual",
+        json!({}),
+        None,
+        &result.summary,
+        0.0,
+        json!({}),
+    ));
+    result
 }
 
 

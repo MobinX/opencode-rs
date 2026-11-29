@@ -7,8 +7,8 @@ Frozen (do not touch): `crates/fetch/`, `bunfetch.rs.backup`, `crates/ai/src/pro
 Status legend: `OPEN` / `FIXED` / `PARTIAL` / `ACCEPTED` (impossible without JS host).
 
 **Final state (after five parallel agents + integration, `cargo test --workspace` green):**
-FIXED = 150, PARTIAL = 1, ACCEPTED = 2, OPEN = 0 (153 rows total).
-The only remaining PARTIAL row is S10 (event vocabulary); S15, S17, A22, T25, T26 were closed by the second round of 3 agents.
+FIXED = 151, PARTIAL = 0, ACCEPTED = 2, OPEN = 0 (153 rows total).
+All non-accepted rows are fixed. The 2 ACCEPTED rows are JS-host-only plugin cases (PL17, PL31).
 
 ## 1. `opencode serve` — HTTP API & tools
 
@@ -23,7 +23,7 @@ The only remaining PARTIAL row is S10 (event vocabulary); S15, S17, A22, T25, T2
 | S07 | high | Worktree create/list/remove semantics (projectID, inventory/strategy, shapes) | `groups/worktree.ts:21` | `handlers/worktree.rs` | FIXED (parity/server) |
 | S08 | high | Provider/model/agent response objects fail TS schemas (location wrapper, fields) | `groups/{provider,model,agent}.ts` | `handlers/{provider,model,agent}.rs` | FIXED (parity/server) |
 | S09 | high | `session.list` filters/pagination ignored; cursor encoding differs | `groups/session.ts:115` | `handlers/session.rs`, `wire.rs` | FIXED (parity/server) |
-| S10 | high | SSE first frame `data:{}` not `{"stream":uuid}`; ~20 event types missing | `schema/event-manifest.ts:45` | `core/src/event.rs` | PARTIAL — vocabulary expanded to ~100 typed events with TS payloads and SSE `created`; a few reasoning/first-token/input-delta/compaction/retry constructors exist but their emission points are in frozen `prompt.rs`/compaction paths |
+| S10 | high | SSE first frame `data:{}` not `{"stream":uuid}`; ~20 event types missing | `schema/event-manifest.ts:45` | `core/src/event.rs`, `session/prompt.rs`, `runner/retry.rs`, `compaction.rs` | FIXED — ~100 typed events with TS payloads and SSE `created`; first-token, reasoning start/delta/end, tool input delta, retry scheduled and compaction lifecycle now emitted |
 | S11 | high | `session.messages` filter/limit/400/cursor mismatch | `groups/message.ts:23` | `handlers/message.rs` | FIXED (parity/server) |
 | S12 | high | `session.interrupt` shape `{"data":{}}` not `{"interrupted":bool}`, ignores resume | `groups/session.ts:753` | `api.rs` | FIXED (B5 + parity/server resume) |
 | S13 | high | `session.active` returns `{startedAt:true}` not `{type:"running"}` | `groups/session.ts:44` | `handlers/session.rs` | FIXED (B5) |
@@ -194,5 +194,6 @@ The only remaining PARTIAL row is S10 (event vocabulary); S15, S17, A22, T25, T2
 - **Parallel branches**: `parity/permission`, `parity/plugin`, `parity/acp`, `parity/tui`, `parity/server`, all merged into `main`.
 - **Integration fixes** (`4d59dd1`): ACP exhaustive event match for new permission events; ACP permission-bridge test aligned with TS default allow ruleset and rule precedence; server permission ruleset now reads/writes the ordered core `Rule` set.
 - **Round 2 (3 agents, 2 tasks each)**: `parity2/events` (S10/S17), `parity2/forms` (S15/A22), `parity2/cli` (T25/T26) merged; conflicts in `event.rs`/`form.rs` resolved by keeping the expanded event vocabulary and removing a duplicate legacy form publish.
-- **Verification**: `cargo test --workspace` → exit 0, 0 failures (after round 2; first attempt hit a disk-full linker error, fixed by removing finished agents' `target/` dirs, freeing 14 GB).
+- **S10 completion (explicit approval to touch frozen files)**: added only bus-event emissions in `session/prompt.rs` (first token, reasoning start/delta/end, tool input delta), a retry hook in `runner/retry.rs`, and `compact_with_events` wired from ACP compaction. No request body, header, system prompt, TLS or fingerprint changes.
+- **Verification**: `cargo test --workspace` → exit 0, 0 failures; release build succeeded; live free-model check `OPENCODE_NO_FALLBACK=1 ./target/release/opencode --model opencode/beam-free run "Reply with exactly: pong"` → exactly `pong`. (An earlier attempt hit a disk-full linker error, fixed by removing finished agents' `target/` dirs, freeing 14 GB.)
 - **Frozen code untouched**: `crates/fetch/`, `bunfetch.rs.backup`, `crates/ai/src/provider/openai.rs`, `crates/core/src/session/prompt.rs`, `crates/core/src/session/context.rs`.

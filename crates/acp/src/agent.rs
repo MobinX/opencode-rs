@@ -1026,7 +1026,12 @@ fn compact_prompt(
     let history = opencode_core::session::history::History {
         messages: entry.session.messages.clone(),
     };
-    let compacted = opencode_core::session::compaction::compact(&history, 10);
+    let compacted = opencode_core::session::compaction::compact_with_events(
+        &history,
+        10,
+        session_id,
+        &entry.session.bus,
+    );
     entry.session.messages = compacted.messages;
     if !compacted.summary.is_empty() {
         send(json!({

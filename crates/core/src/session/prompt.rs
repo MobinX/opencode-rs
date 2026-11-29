@@ -79,9 +79,23 @@ pub async fn prompt_as(
             };
         let task_request = request.clone();
         let attempts = config.retry_attempts;
+        let retry_bus = session.bus.clone();
+        let retry_session = session_id.clone();
+        let retry_assistant = assistant_id.clone();
+        let on_retry: Option<super::runner::retry::RetryHook> = Some(Arc::new(
+            move |attempt, at, error| {
+                retry_bus.publish(event::retry_scheduled(
+                    &retry_session,
+                    &retry_assistant,
+                    attempt,
+                    at,
+                    error,
+                ));
+            },
+        ));
         tokio::spawn(async move {
             if let Err(error) = super::runner::retry::stream_with_retry(
-                task_provider, fallback_provider, &task_request, tx.clone(), attempts,
+                task_provider, fallback_provider, &task_request, tx.clone(), attempts, on_retry,
             )
             .await
             {
@@ -100,6 +114,7 @@ pub async fn prompt_as(
         let mut parts: Vec<Part> = Vec::new();
         let mut calls: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut text_started = false;
+        let mut reasoning_started = false;
         let mut input_started: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         while let Some(event) = rx.recv().await {
@@ -110,6 +125,9 @@ pub async fn prompt_as(
                         session
                             .bus
                             .publish(event::text_started(&session_id, &assistant_id, 0));
+                        session
+                            .bus
+                            .publish(event::step_first_token(&session_id, &assistant_id));
                     }
                     text.push_str(&delta);
                     session
@@ -120,7 +138,22 @@ pub async fn prompt_as(
                     }
                 }
                 ProviderEvent::ReasoningDelta(delta) => {
+                    if !reasoning_started {
+                        reasoning_started = true;
+                        session.bus.publish(event::reasoning_started(
+                            &session_id,
+                            &assistant_id,
+                            0,
+                            None,
+                        ));
+                    }
                     reasoning.push_str(&delta);
+                    session.bus.publish(event::reasoning_delta(
+                        &session_id,
+                        &assistant_id,
+                        0,
+                        &delta,
+                    ));
                 }
                 ProviderEvent::ToolCall { id, name, arguments } => {
                     if input_started.insert(id.clone()) {
@@ -128,8 +161,14 @@ pub async fn prompt_as(
                             .bus
                             .publish(event::tool_input_started(&session_id, &assistant_id, &id, &name));
                     }
-                    let entry = calls.entry(id).or_insert((name, String::new()));
+                    let entry = calls.entry(id.clone()).or_insert((name, String::new()));
                     entry.1.push_str(&arguments);
+                    session.bus.publish(event::tool_input_delta(
+                        &session_id,
+                        &assistant_id,
+                        &id,
+                        &arguments,
+                    ));
                 }
                 ProviderEvent::Usage { input, output } => {
                     usage.input += input as i64;
@@ -188,6 +227,13 @@ pub async fn prompt_as(
             session
                 .bus
                 .publish(event::text_ended(&session_id, &assistant_id, 0, &reasoning));
+            session.bus.publish(event::reasoning_ended(
+                &session_id,
+                &assistant_id,
+                0,
+                &reasoning,
+                None,
+            ));
         }
         if !text.is_empty() {
             if !text_started {
