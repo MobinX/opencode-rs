@@ -180,6 +180,9 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
             .collect();
         let mut receiver = handlers::event::subscribe(&store);
         let mut extra = store.lock().expect("store lock poisoned").events.subscribe();
+        // Tools (notably background `shell`) have no session Bus, so they
+        // publish notifications on the core-wide channel instead.
+        let mut notifications = opencode_core::event::subscribe_notifications();
         // TS `EventFeed.subscribe` opens a stream with a random uuid. The id is
         // delivered in the first `server.connected` frame's `data.stream`.
         let stream_id = random_uuid();
@@ -221,6 +224,19 @@ async fn handle_stream(mut stream: TcpStream, store: Shared) -> std::io::Result<
                         continue;
                     }
                     let frame = format!("data: {event}\n\n");
+                    if stream.write_all(frame.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    stream.flush().await?;
+                }
+                event = notifications.recv() => {
+                    let Ok(event) = event else { continue };
+                    let value = event.to_value(&opencode_util::uid("evt"));
+                    let name = value["type"].as_str().unwrap_or_default().to_owned();
+                    if !types.is_empty() && !types.iter().any(|wanted| wanted == &name) {
+                        continue;
+                    }
+                    let frame = format!("data: {value}\n\n");
                     if stream.write_all(frame.as_bytes()).await.is_err() {
                         break;
                     }
@@ -298,11 +314,9 @@ fn core_event(event: &opencode_core::event::Payload) -> Value {
         }
         other => other.name(),
     };
-    json!({
-        "id": opencode_util::uid("evt"),
-        "type": name,
-        "data": event.data,
-    })
+    let mut frame = event.to_value(&opencode_util::uid("evt"));
+    frame["type"] = json!(name);
+    frame
 }
 
 /// Random UUID v4 (TS `crypto.randomUUID()` for the SSE stream id).

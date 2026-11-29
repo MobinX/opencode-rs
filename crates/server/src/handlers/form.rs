@@ -43,6 +43,9 @@ pub fn session_create(store: &Shared, session_id: &str, body: &Value) -> Option<
         return None;
     }
     store.forms.insert(id, form.clone());
+    let bus = store.bus.clone();
+    drop(store);
+    bus.publish(opencode_core::event::form_created(form.clone()));
     Some(form)
 }
 
@@ -76,6 +79,7 @@ pub fn session_reply(store: &Shared, session_id: &str, form_id: &str, answer: &V
         return Some(false);
     }
     form["state"] = json!({ "status": "replied", "answer": answer });
+    store.bus.publish(opencode_core::event::form_replied(form_id, session_id, answer.clone()));
     Some(true)
 }
 
@@ -94,5 +98,6 @@ pub fn session_cancel(store: &Shared, session_id: &str, form_id: &str, message: 
         state["message"] = json!(message);
     }
     form["state"] = state;
+    store.bus.publish(opencode_core::event::form_cancelled(form_id, session_id));
     Some(true)
 }

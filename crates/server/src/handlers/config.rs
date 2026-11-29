@@ -44,5 +44,10 @@ pub fn set(store: &Shared, body: &serde_json::Value) -> serde_json::Value {
             guard.config.autoupdate = autoupdate;
         }
     }
+    store
+        .lock()
+        .expect("store lock poisoned")
+        .bus
+        .publish(opencode_core::event::config_updated());
     get(store)
 }

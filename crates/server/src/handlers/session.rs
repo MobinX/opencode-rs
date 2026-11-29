@@ -373,7 +373,6 @@ pub async fn create(store: &Shared, body: Option<Value>) -> ApiReply {
             &session_title,
         ));
         store.bus.publish(event::project_updated(&project_id, &directory));
-        store.publish_event("session.created", json!({ "sessionID": session_id }));
     }
     crate::wire::data(created_value)
 }
@@ -449,11 +448,14 @@ pub fn update(store: &Shared, id: &str, body: &Value) -> bool {
         }
     }
     if let Some(metadata) = body.get("metadata") {
-        store.publish_event("session.metadata.updated", json!({ "sessionID": id, "metadata": metadata }));
+        store.bus.publish(event::session_metadata_updated(id, metadata.clone()));
     }
     if let Some(archived) = body.get("archived").and_then(Value::as_bool) {
-        let event = if archived { "session.archived" } else { "session.unarchived" };
-        store.publish_event(event, json!({ "sessionID": id }));
+        store.bus.publish(if archived {
+            event::session_archived(id)
+        } else {
+            event::session_unarchived(id)
+        });
     }
     store.sessions[index].info.touch(opencode_util::now_ms() as i64);
     let info = info_value(&store, &store.sessions[index].info);
@@ -471,7 +473,7 @@ pub fn switch_agent(store: &Shared, id: &str, agent: &str) -> bool {
         return false;
     }
     store.session_meta.entry(id.to_owned()).or_default().agent = Some(agent.to_owned());
-    store.publish_event("session.agent.selected", json!({ "sessionID": id, "agent": agent }));
+    store.bus.publish(event::session_agent_selected(id, agent, None));
     true
 }
 
@@ -487,7 +489,7 @@ pub fn switch_model(store: &Shared, id: &str, body: &Value) -> bool {
     let model_id = model.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
     store.session_meta.entry(id.to_owned()).or_default().model = Some(model.clone());
     store.session_models.insert(id.to_owned(), (provider, model_id));
-    store.publish_event("session.model.selected", json!({ "sessionID": id, "model": model }));
+    store.bus.publish(event::session_model_selected(id, model.clone(), None));
     true
 }
 
@@ -529,7 +531,7 @@ pub fn fork(store: &Shared, id: &str, before: Option<&str>) -> Option<ApiReply> 
     let project_id = child.info.project_id.clone();
     store.sessions.push(child);
     store.bus.publish(event::session_created(&child_id, &directory, &project_id, &title_of(&info)));
-    store.publish_event("session.forked", json!({ "sessionID": child_id, "parentID": id }));
+    store.bus.publish(event::session_forked(&child_id, id, before));
     Some(crate::wire::data(info))
 }
 
@@ -551,7 +553,7 @@ pub fn move_session(store: &Shared, id: &str, directory: &str, delivery: Option<
     let _ = delivery;
     let info = info_value(&store, &store.sessions[index].info);
     store.bus.publish(event::session_updated(info));
-    store.publish_event("session.moved", json!({ "sessionID": id, "directory": directory }));
+    store.bus.publish(event::session_moved(id, directory));
     true
 }
 
@@ -564,8 +566,7 @@ pub fn view(store: &Shared, id: &str, idle: i64) -> bool {
     let meta = store.session_meta.entry(id.to_owned()).or_default();
     meta.viewed = Some(now);
     meta.archived = None;
-    let _ = idle;
-    store.publish_event("session.viewed", json!({ "sessionID": id, "time": now }));
+    store.bus.publish(event::session_viewed(id, idle));
     true
 }
 
@@ -695,7 +696,7 @@ pub fn inbox_cancel(store: &Shared, id: &str, inbox_id: &str) -> bool {
         items.retain(|item| item["id"].as_str() != Some(inbox_id));
         let removed = items.len() != before;
         if removed {
-            store.publish_event("session.inbox.cancelled", json!({ "sessionID": id, "inboxID": inbox_id }));
+            store.bus.publish(event::session_inbox_cancelled(id, inbox_id));
         }
         return removed;
     }
@@ -717,7 +718,7 @@ pub fn inbox_update(store: &Shared, id: &str, inbox_id: &str, delivery: &str) ->
         }
     }
     if found {
-        store.publish_event("session.inbox.delivery.changed", json!({ "sessionID": id, "inboxID": inbox_id, "delivery": delivery }));
+        store.bus.publish(event::session_inbox_delivery_changed(id, inbox_id, delivery));
     }
     found
 }
@@ -756,7 +757,11 @@ pub fn instruction_put(store: &Shared, id: &str, key: &str, value: &Value) -> bo
     }
     let entry = json!({ "key": key, "value": value });
     store.instructions.entry(id.to_owned()).or_default().insert(key.to_owned(), entry);
-    store.publish_event("session.instructions.updated", json!({ "sessionID": id, "key": key }));
+    store.bus.publish(event::session_instructions_updated(
+        id,
+        json!({ "type": "put", "key": key, "value": value }),
+        None,
+    ));
     true
 }
 
@@ -847,7 +852,7 @@ pub fn revert_stage(store: &Shared, id: &str, message_id: &str, files: bool) -> 
     }
     let revert = json!({ "messageID": message_id, "files": files });
     store.session_meta.entry(id.to_owned()).or_default().revert = Some(revert.clone());
-    store.publish_event("session.revert.staged", json!({ "sessionID": id, "messageID": message_id, "files": files }));
+    store.bus.publish(event::revert_staged(id, revert.clone()));
     Some(revert)
 }
 
@@ -857,7 +862,7 @@ pub fn revert_clear(store: &Shared, id: &str) -> bool {
         return false;
     }
     store.session_meta.entry(id.to_owned()).or_default().revert = None;
-    store.publish_event("session.revert.cleared", json!({ "sessionID": id }));
+    store.bus.publish(event::revert_cleared(id));
     true
 }
 
@@ -866,8 +871,16 @@ pub fn revert_commit(store: &Shared, id: &str) -> bool {
     if session_index(&store, id).is_none() {
         return false;
     }
+    let to = store
+        .session_meta
+        .get(id)
+        .and_then(|meta| meta.revert.as_ref())
+        .and_then(|revert| revert.get("messageID"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     store.session_meta.entry(id.to_owned()).or_default().revert = None;
-    store.publish_event("session.revert.committed", json!({ "sessionID": id }));
+    store.bus.publish(event::revert_committed(id, &to));
     true
 }
 

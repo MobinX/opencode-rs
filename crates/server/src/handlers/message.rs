@@ -283,6 +283,10 @@ pub async fn prompt(store: &Shared, session_id: &str, body: Option<Value>) -> Ap
                 .entry(session_id.to_owned())
                 .or_default()
                 .busy = Some(opencode_util::now_ms());
+            store.bus.publish(opencode_core::event::session_status(
+                session_id,
+                json!({ "type": "busy" }),
+            ));
         }
     }
 
@@ -379,6 +383,11 @@ pub async fn prompt(store: &Shared, session_id: &str, body: Option<Value>) -> Ap
             let mut store = store.lock().expect("store lock poisoned");
             store.active.remove(&session_id);
             store.session_meta.entry(session_id.clone()).or_default().busy = None;
+            store.bus.publish(opencode_core::event::session_status(
+                &session_id,
+                json!({ "type": "idle" }),
+            ));
+            store.bus.publish(opencode_core::event::session_idle(&session_id));
             if let Err(error) = result {
                 if store.interrupted.remove(&session_id) {
                     store

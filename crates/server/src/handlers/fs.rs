@@ -28,7 +28,12 @@ pub fn write(store: &Shared, path: &str, content: &str) -> Value {
         let _ = std::fs::create_dir_all(parent);
     }
     match std::fs::write(path, content) {
-        Ok(()) => json!({ "path": path }),
+        Ok(()) => {
+            let store = store.lock().expect("store lock poisoned");
+            store.bus.publish(opencode_core::event::filesystem_changed(path, "change"));
+            store.bus.publish(opencode_core::event::file_edited(path));
+            json!({ "path": path })
+        }
         Err(error) => json!({ "error": error.to_string() }),
     }
 }

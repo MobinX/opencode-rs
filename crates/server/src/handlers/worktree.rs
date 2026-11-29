@@ -51,6 +51,12 @@ pub fn refresh(store: &Shared) {
     };
     let mut store = store.lock().expect("store lock poisoned");
     store.worktrees = items;
+    let project_id = opencode_core::project::resolve(&directory);
+    store.bus.publish(opencode_core::event::worktree_updated(&project_id));
+    store.bus.publish(opencode_core::event::worktree_ready(json!({
+        "directory": directory.to_string_lossy(),
+        "strategy": "git",
+    })));
 }
 
 /// `GET /api/worktree?projectID=...` — TS `Worktree.List`: raw array of
@@ -111,9 +117,11 @@ pub fn create(store: &Shared, input: &Value) -> Result<Value, WorktreeFailure> {
         .output()
         .map_err(|error| WorktreeFailure::new(error.to_string()))?;
     if !output.status.success() {
-        return Err(WorktreeFailure::force(
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ));
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        store.lock().expect("store lock poisoned").bus.publish(
+            opencode_core::event::worktree_failed(json!({ "message": message })),
+        );
+        return Err(WorktreeFailure::force(message));
     }
     let path = target.to_string_lossy().into_owned();
     {
@@ -123,6 +131,12 @@ pub fn create(store: &Shared, input: &Value) -> Result<Value, WorktreeFailure> {
                 .worktrees
                 .push(json!({ "directory": path, "strategy": "git" }));
         }
+        store.bus.publish(opencode_core::event::worktree_updated(
+            &opencode_core::project::resolve(&directory),
+        ));
+        store.bus.publish(opencode_core::event::worktree_ready(json!({
+            "directory": path, "strategy": "git",
+        })));
     }
     Ok(json!({ "directory": path }))
 }
@@ -153,6 +167,9 @@ pub fn remove(store: &Shared, input: &Value) -> Result<(), WorktreeFailure> {
     {
         let mut store = store.lock().expect("store lock poisoned");
         store.worktrees.retain(|item| item["directory"] != json!(directory));
+        store.bus.publish(opencode_core::event::worktree_updated(
+            &opencode_core::project::resolve(&root_dir),
+        ));
     }
     let name = std::path::Path::new(directory)
         .file_name()
