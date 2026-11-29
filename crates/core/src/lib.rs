@@ -6,6 +6,7 @@ pub mod database;
 pub mod effect;
 pub mod error;
 pub mod event;
+pub mod form;
 pub mod oauth;
 pub mod permission;
 pub mod project;

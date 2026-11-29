@@ -155,6 +155,9 @@ pub fn event_updates(event: &Payload, cwd: &str, session_id: &str, state: &mut T
         | Event::PermissionAsked
         | Event::PermissionReplied
         | Event::ProjectUpdated
+        | Event::FormCreated
+        | Event::FormReplied
+        | Event::FormCancelled
         | Event::ServerConnected => Vec::new(),
     }
 }

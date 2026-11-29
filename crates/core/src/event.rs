@@ -66,6 +66,12 @@ pub enum Event {
     SessionToolFailed,
     #[serde(rename = "project.updated")]
     ProjectUpdated,
+    #[serde(rename = "form.created")]
+    FormCreated,
+    #[serde(rename = "form.replied")]
+    FormReplied,
+    #[serde(rename = "form.cancelled")]
+    FormCancelled,
     #[serde(rename = "server.connected")]
     ServerConnected,
 }
@@ -101,6 +107,9 @@ impl Event {
             Self::SessionToolSuccess => "session.tool.success",
             Self::SessionToolFailed => "session.tool.failed",
             Self::ProjectUpdated => "project.updated",
+            Self::FormCreated => "form.created",
+            Self::FormReplied => "form.replied",
+            Self::FormCancelled => "form.cancelled",
             Self::ServerConnected => "server.connected",
         }
     }
@@ -337,6 +346,9 @@ pub fn tool_input_ended(session_id: &str, assistant_message_id: &str, id: &str, 
 pub fn tool_called(session_id: &str, assistant_message_id: &str, id: &str, input: Value) -> Payload { p(Event::SessionToolCalled, shape::tool_called(session_id, assistant_message_id, id, input)) }
 pub fn tool_success(session_id: &str, assistant_message_id: &str, id: &str, content: Value, metadata: Value) -> Payload { p(Event::SessionToolSuccess, shape::tool_success(session_id, assistant_message_id, id, content, metadata)) }
 pub fn tool_failed(session_id: &str, assistant_message_id: &str, id: &str, error: Value) -> Payload { p(Event::SessionToolFailed, shape::tool_failed(session_id, assistant_message_id, id, error)) }
+pub fn form_created(form: Value) -> Payload { p(Event::FormCreated, json!({ "form": form })) }
+pub fn form_replied(id: &str, session_id: &str, answer: Value) -> Payload { p(Event::FormReplied, json!({ "id": id, "sessionID": session_id, "answer": answer })) }
+pub fn form_cancelled(id: &str, session_id: &str) -> Payload { p(Event::FormCancelled, json!({ "id": id, "sessionID": session_id })) }
 pub fn server_connected() -> Payload { p(Event::ServerConnected, serde_json::json!({})) }
 pub fn pty_started(id: &str) -> Payload { p(Event::SessionToolCalled, serde_json::json!({ "pty": id, "status": "started" })) }
 pub fn pty_stopped(id: &str) -> Payload { p(Event::SessionToolCalled, serde_json::json!({ "pty": id, "status": "stopped" })) }

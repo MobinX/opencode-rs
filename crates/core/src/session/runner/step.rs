@@ -3,7 +3,7 @@
 use crate::permission::{site, AskInput, Service as PermissionService, Source};
 use crate::session::schema::{Part, StructuredError, ToolContent, ToolState, ToolTime};
 use futures_util::future::join_all;
-use opencode_plugin_abi::Registry;
+use opencode_plugin_abi::{tool::ToolContext, Registry};
 use serde_json::Value;
 
 pub struct ToolOutcome {
@@ -119,7 +119,23 @@ pub async fn execute_tools(
                 };
             }
             let ran = opencode_util::now_ms() as i64;
-            let result = registry.execute(&name, args.clone()).await;
+            // The session bus is where form events are published; bind it so a
+            // `question` tool can be answered by SSE/TUI/ACP clients.
+            if name == "question" {
+                if let Some(bus) = &permission.bus {
+                    crate::form::global().bind(&session_id, bus.clone());
+                }
+            }
+            let context = ToolContext {
+                session_id: session_id.clone(),
+                message_id: message_id.clone(),
+                id: id.clone(),
+                ..ToolContext::default()
+            };
+            let result = registry
+                .execute_with_context(&name, args.clone(), context)
+                .await
+                .map(|result| result.into_text());
             let completed = opencode_util::now_ms() as i64;
             let (output, ok) = match result {
                 Ok(output) => (output, true),
